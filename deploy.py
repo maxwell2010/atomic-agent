@@ -53,10 +53,10 @@ def prepare(a):
     docker=deployment.find_docker()
     checks={'manifest':True,'docker_cli':bool(docker),'python':sys.version.split()[0],'platform':sys.platform,'mode':a.mode,'executionBackend':a.execution_backend,'model':a.model,'provider':a.provider,'workspace':str(work),'installation':str(dest),'downloads':False,'software_installed':False,'containers_started':False}
     if docker:
-        r=subprocess.run([docker,'compose','version','--short'],capture_output=True,text=True,timeout=10);checks['compose']=r.stdout.strip() if r.returncode==0 else None
-        try:
-            r=subprocess.run([docker,'info','--format','{{.OSType}}'],capture_output=True,text=True,timeout=10);checks['docker_engine']=r.stdout.strip() if r.returncode==0 else None
-        except subprocess.TimeoutExpired:checks['docker_engine']=None
+        for field,arguments in [('compose',['compose','version','--short']),('docker_engine',['info','--format','{{.OSType}}'])]:
+            try:
+                r=subprocess.run([docker,*arguments],capture_output=True,text=True,timeout=10,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0));checks[field]=r.stdout.strip() if r.returncode==0 else None
+            except (OSError,subprocess.TimeoutExpired):checks[field]=None
     checks['prerequisites_ready']=bool(docker and checks.get('compose') and checks.get('docker_engine')=='linux')
     if a.mode=='check':return checks
     config=deployment.prepare(ROOT,a,dest,work)

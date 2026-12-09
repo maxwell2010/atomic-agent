@@ -72,8 +72,8 @@
     },
     {
       "path": "deploy.py",
-      "sha256": "6f649c082c9cf34261f09b8b534e6997cd81dc67ea59a082fd98b6ee396177b8",
-      "bytes": 6683
+      "sha256": "81d99de7e890ab8272b5d9c178bc50c31e4503ea17b5d56776c68cff22c8d3e2",
+      "bytes": 6679
     },
     {
       "path": "deployment.py",
@@ -322,8 +322,8 @@
     },
     {
       "path": "tests/test_distribution.py",
-      "sha256": "a0b0b9dce6e921fe8b2df8c2e9088cdbd7f88995508bb7aaacec6554d8f3cac1",
-      "bytes": 4535
+      "sha256": "95f1811ac5cff26c6273538f3a4231e4459d053d7704ba712b4d6f721a3ea7cb",
+      "bytes": 5156
     },
     {
       "path": "tests/test_secret_check.py",

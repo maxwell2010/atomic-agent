@@ -1,5 +1,6 @@
 """Synthetic export/installer regression tests. No real credentials or deployments accessed."""
 import argparse,hashlib,importlib.util,json,pathlib,tempfile,unittest,zipfile
+from unittest.mock import patch
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 def load(name,path):
     spec=importlib.util.spec_from_file_location(name,path);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
@@ -49,6 +50,11 @@ class DistributionTests(unittest.TestCase):
         for changes in cases:
             with self.subTest(changes=changes),self.assertRaises(ValueError):d.validate(self.arguments(**changes))
     def test_check_does_not_create_target(self):
-        out=self.export();d=load('deploy_dryrun',out/'deploy.py');args=self.arguments();r=d.prepare(args)
+        out=self.export();d=load('deploy_dryrun',out/'deploy.py');args=self.arguments()
+        with patch.object(d.deployment,'find_docker',return_value=None):r=d.prepare(args)
         self.assertFalse(r['containers_started']);self.assertFalse(r['software_installed']);self.assertFalse(r['downloads']);self.assertFalse(pathlib.Path(args.install_dir).exists());self.assertFalse(pathlib.Path(args.workspace).exists())
+    def test_unresponsive_docker_is_not_ready(self):
+        out=self.export();d=load('deploy_timeout',out/'deploy.py');args=self.arguments()
+        with patch.object(d.deployment,'find_docker',return_value='docker-fixture'),patch.object(d.subprocess,'run',side_effect=d.subprocess.TimeoutExpired('docker-fixture',10)):r=d.prepare(args)
+        self.assertFalse(r['prerequisites_ready']);self.assertIsNone(r['compose']);self.assertIsNone(r['docker_engine']);self.assertFalse(pathlib.Path(args.install_dir).exists())
 if __name__=='__main__':unittest.main()
