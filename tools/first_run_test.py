@@ -16,6 +16,7 @@ import tempfile
 import threading
 import urllib.parse
 import urllib.request
+import urllib.error
 import zipfile
 
 REPOSITORY = 'maxwell2010/atomic-agent'
@@ -47,13 +48,30 @@ class ReleaseRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, allowed_url(newurl))
 
 
-def fetch(url, limit):
-    request = urllib.request.Request(allowed_url(url), headers={'User-Agent': 'Candy-first-run-test/1', 'Accept': 'application/octet-stream'})
-    with urllib.request.build_opener(ReleaseRedirects()).open(request, timeout=30) as reply:
-        allowed_url(reply.url)
-        if int(reply.headers.get('Content-Length', '0')) > limit:
-            raise ValueError('Release response exceeds limit')
-        data = reply.read(limit + 1)
+class ReleaseFetchError(ValueError):
+    def __init__(self, stage, host, status):
+        self.diagnostic = {'stage': stage, 'host': host if host in ALLOWED_HOSTS else 'untrusted',
+                           'httpStatus': status}
+        super().__init__('Release download failed at ' + stage + ' (' + self.diagnostic['host'] + ', HTTP ' + str(status) + ')')
+
+
+def fetch(url, limit, *, media_type='application/octet-stream', stage='release-asset'):
+    if media_type not in ('application/octet-stream', 'application/vnd.github+json') or stage not in ('release-asset', 'release-metadata', 'publisher-manifest', 'publisher-signature', 'release-archive'):
+        raise ValueError('Invalid release fetch media type or stage')
+    request = urllib.request.Request(allowed_url(url), headers={'User-Agent': 'Candy-first-run-test/1', 'Accept': media_type})
+    try:
+        with urllib.request.build_opener(ReleaseRedirects()).open(request, timeout=30) as reply:
+            allowed_url(reply.url)
+            if int(reply.headers.get('Content-Length', '0')) > limit:
+                raise ValueError('Release response exceeds limit')
+            data = reply.read(limit + 1)
+    except urllib.error.HTTPError as error:
+        host = urllib.parse.urlsplit(error.url).hostname
+        status = error.code
+        error.close()
+        raise ReleaseFetchError(stage, host, status) from None
+    except urllib.error.URLError:
+        raise ReleaseFetchError(stage, urllib.parse.urlsplit(url).hostname, None) from None
     if len(data) > limit:
         raise ValueError('Release response exceeds limit')
     return data
@@ -200,13 +218,13 @@ def mock_provider():
 
 def download_verified(release_version, work):
     prefix = 'AtomicAgent-' + release_version + '-windows-x64'
-    metadata = unique_json(fetch('https://api.github.com/repos/' + REPOSITORY + '/releases/tags/v' + release_version, 1024 * 1024))
+    metadata = unique_json(fetch('https://api.github.com/repos/' + REPOSITORY + '/releases/tags/v' + release_version, 1024 * 1024, media_type='application/vnd.github+json', stage='release-metadata'))
     if metadata.get('tag_name') != 'v' + release_version or metadata.get('draft') or metadata.get('prerelease'):
         raise ValueError('Expected published stable release')
     assets = {asset['name']: asset['browser_download_url'] for asset in metadata.get('assets', [])}
     manifest_path, signature_path = work / 'publisher.manifest.json', work / 'publisher.manifest.sig'
-    manifest_path.write_bytes(fetch(assets[prefix + '.manifest.json'], 65536))
-    signature_path.write_bytes(fetch(assets[prefix + '.manifest.sig'], 4096))
+    manifest_path.write_bytes(fetch(assets[prefix + '.manifest.json'], 65536, media_type='application/octet-stream', stage='publisher-manifest'))
+    signature_path.write_bytes(fetch(assets[prefix + '.manifest.sig'], 4096, media_type='application/octet-stream', stage='publisher-signature'))
     key = ROOT / 'updates/trusted-key.xml'
     if re.search(r'<(?:D|P|Q|DP|DQ|InverseQ)>', key.read_text(encoding='utf-8')):
         raise ValueError('Verification requires a public-only key')
@@ -218,7 +236,7 @@ def download_verified(release_version, work):
     expected = manifest.get('archive', {})
     if manifest.get('format') != 1 or manifest.get('repository') != REPOSITORY or manifest.get('version') != release_version or manifest.get('platform') != 'windows-x64' or expected.get('name') != prefix + '.zip':
         raise ValueError('Signed release identity mismatch')
-    payload = verify_archive(fetch(assets[prefix + '.zip'], MAX_ARCHIVE), expected)
+    payload = verify_archive(fetch(assets[prefix + '.zip'], MAX_ARCHIVE, media_type='application/octet-stream', stage='release-archive'), expected)
     folder = work / 'Verified release'
     folder.mkdir()
     for name, raw in payload.items():
@@ -332,6 +350,8 @@ def main(argv=None):
     except Exception as error:
         report['errorType'] = type(error).__name__
         report['error'] = str(error) if isinstance(error, ValueError) else 'Smoke failed; no captured process output or environment secrets are printed'
+        if isinstance(error, ReleaseFetchError):
+            report['downloadFailure'] = error.diagnostic
     (report_dir / 'first-run.json').write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     lines = ['## Candy ' + release_version + ' fresh-profile CLI check', '',
              'Result: ' + ('PASS' if report['passed'] else 'FAIL'), '',
@@ -344,6 +364,9 @@ def main(argv=None):
              'JSON evidence: `' + str(report_dir / 'first-run.json') + '`', '']
     if report.get('errorType'):
         lines += ['Failure type: ' + report['errorType'], '']
+    if report.get('downloadFailure'):
+        diagnostic = report['downloadFailure']
+        lines += ['Download stage: ' + diagnostic['stage'] + '; host: ' + diagnostic['host'] + '; HTTP: ' + str(diagnostic['httpStatus']), '']
     for check in report.get('checks', []):
         lines += ['- ' + check['name'] + ': exit ' + str(check['exitCode'])]
     summary = '\n'.join(lines)

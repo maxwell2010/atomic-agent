@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 import urllib.request
+import urllib.error
 import zipfile
 from unittest.mock import patch
 
@@ -36,6 +37,32 @@ def archive(extra=None, tamper=False):
 
 
 class FirstRunVerifierTests(unittest.TestCase):
+    def test_metadata_and_asset_accept_headers_reach_http_opener(self):
+        with patch.object(first.urllib.request, 'build_opener') as builder:
+            reply = builder.return_value.open.return_value.__enter__.return_value
+            reply.url = 'https://api.github.com/repos/fixture/releases'
+            reply.headers = {}
+            reply.read.return_value = b'{}'
+            first.fetch(reply.url, 1024, media_type='application/vnd.github+json', stage='release-metadata')
+            request = builder.return_value.open.call_args.args[0]
+            self.assertEqual(request.get_header('Accept'), 'application/vnd.github+json')
+            reply.url = 'https://github.com/fixture/releases/download/asset.zip'
+            first.fetch(reply.url, 1024, media_type='application/octet-stream', stage='release-archive')
+            request = builder.return_value.open.call_args.args[0]
+            self.assertEqual(request.get_header('Accept'), 'application/octet-stream')
+
+    def test_http_diagnostics_never_include_query_auth_or_body(self):
+        private_marker = 'SYNTHETIC_QUERY_MARKER'
+        url = 'https://api.github.com/releases?token=' + private_marker
+        error = urllib.error.HTTPError(url, 415, 'not printed ' + private_marker,
+                                       {'Authorization': private_marker}, io.BytesIO(private_marker.encode()))
+        with patch.object(first.urllib.request, 'build_opener') as builder:
+            builder.return_value.open.side_effect = error
+            with self.assertRaises(first.ReleaseFetchError) as caught:
+                first.fetch(url, 1024, media_type='application/vnd.github+json', stage='release-metadata')
+        self.assertEqual(caught.exception.diagnostic, {'stage': 'release-metadata', 'host': 'api.github.com', 'httpStatus': 415})
+        self.assertNotIn(private_marker, str(caught.exception) + json.dumps(caught.exception.diagnostic))
+
     def test_version_and_tls_allowlist(self):
         self.assertEqual(first.version('0.3.1'), '0.3.1')
         for value in ['latest', '0.03.1', '0.3.1/../x', 'v0.3.1', '0.3.1;whoami']:
@@ -84,6 +111,8 @@ class FirstRunVerifierTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'signature'):
                     first.download_verified('0.3.1', work)
                 self.assertEqual(fetch.call_count, 3)
+                self.assertEqual(fetch.call_args_list[0].kwargs, {'media_type': 'application/vnd.github+json', 'stage': 'release-metadata'})
+                self.assertEqual(fetch.call_args_list[1].kwargs['media_type'], 'application/octet-stream')
                 self.assertFalse((work / 'Verified release').exists())
 
     def test_child_environment_contains_no_host_credentials(self):
