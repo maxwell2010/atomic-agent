@@ -36,7 +36,7 @@ def build(source,out):
         # Compiled service images must be rebuilt from this sanitized source.
         if relative=='Dockerfile':text=text.replace('COPY static /app/static','COPY static /app/static')
         payload['src/'+relative]=text.encode()
-    for relative in ['.gitignore','deploy.py','install.ps1','README.md','ARCHITECTURE.md','PRIVACY.md','THIRD-PARTY-NOTICES.md']:
+    for relative in ['.gitattributes','.gitignore','deploy.py','install.ps1','README.md','ARCHITECTURE.md','PRIVACY.md','THIRD-PARTY-NOTICES.md']:
         payload[relative]=(META/relative).read_bytes()
     payload['tools/build_bundle.py']=pathlib.Path(__file__).read_bytes()
     for path in (META/'licenses').glob('*.txt'):payload['licenses/'+path.name]=path.read_bytes()

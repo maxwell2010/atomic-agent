@@ -16,6 +16,11 @@
   },
   "files": [
     {
+      "path": ".gitattributes",
+      "sha256": "a79691a93b46e49ce460c26ef22afcc03d6eca1e63bf2edbc20e96159510f6c9",
+      "bytes": 14
+    },
+    {
       "path": ".gitignore",
       "sha256": "9061a8987532a049aedad20375f39626b0aad8cfdd3a5e147e0f51ad80107597",
       "bytes": 154
@@ -237,8 +242,8 @@
     },
     {
       "path": "tools/build_bundle.py",
-      "sha256": "4a7cae5b8e70d04d6e0b2bcfae435349832e98833d98d541d44a0e1ce6662bfe",
-      "bytes": 5483
+      "sha256": "bfaefb289bd774c3e3f447a6833d0bbbe97186d70f6943a67b2ab6db9dabeb23",
+      "bytes": 5500
     }
   ]
 }
