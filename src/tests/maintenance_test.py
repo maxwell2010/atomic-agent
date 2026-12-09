@@ -77,6 +77,10 @@ class GateTests(unittest.TestCase):
         import proxy_v2
         gate=MaintenanceGate();started=threading.Event();release=threading.Event()
         class FakeProvider:
+            model='fixture'
+            def validate_model(self,model):
+                if model!='fixture':raise ValueError('Unknown fixture model')
+                return model
             def open(self,*args):
                 started.set();release.wait(3)
                 conn=MagicMock();response=MagicMock();response.status=200;response.getheader.return_value='application/json'

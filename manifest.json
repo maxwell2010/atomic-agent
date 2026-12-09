@@ -37,13 +37,13 @@
     },
     {
       "path": "README.md",
-      "sha256": "e40aef7abf4ed244ac35f4023d3f3c05b43b2252951f7c47652492c579c8af1e",
-      "bytes": 4684
+      "sha256": "41323f76b04d82a5f09813e7f9f98b0ccc872ef0b6cde1ca41e2bcdcb280e799",
+      "bytes": 5035
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "a6aa96a8075a32820b2e01c5211aa928bb27e242300c1546519449eb790a2236",
-      "bytes": 1735
+      "sha256": "9a2f626bcdb445c12a3246b0c074da690c8682f5964ddfaa4d343a71ab2b42f3",
+      "bytes": 2005
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -57,7 +57,7 @@
     },
     {
       "path": "VERSION",
-      "sha256": "998f6b887ed7a6ef44e84210d0237b715bed42ea7254f48dc418afec0a484103",
+      "sha256": "3ab94c04d24986f3af288ba1cda2c0bbddbc5a89dff097182805f54578e1ea75",
       "bytes": 6
     },
     {
@@ -237,8 +237,8 @@
     },
     {
       "path": "src/static/desktop.css",
-      "sha256": "237138b4527e6c42d855b9cf3c586c13767849d6c34381532bdb7104cc3cf495",
-      "bytes": 10891
+      "sha256": "fd781fbe91424fe29102d563607063d031714b18b3d12034e7b77cbb596d7319",
+      "bytes": 11186
     },
     {
       "path": "src/static/desktop.js",
@@ -272,8 +272,8 @@
     },
     {
       "path": "src/static/index.html",
-      "sha256": "a9440eb3226033f268c4ca4cb65a095854c6f797dee876d8316adba9797d420c",
-      "bytes": 5817
+      "sha256": "76e5348f77425662799efc2932957f46993329eb2a868f17e79c2c07ef24aaaa",
+      "bytes": 6070
     },
     {
       "path": "src/static/manage.css",
@@ -322,8 +322,8 @@
     },
     {
       "path": "src/tests/maintenance_test.py",
-      "sha256": "2d507b3ec8d5783a97473f1205ff4bdbcadd91bf71437a7d1fdafa71058328d4",
-      "bytes": 10183
+      "sha256": "84668f193a092fd6f4d333a327213d36d62f4f51e76c5b0bd50fca118fd523a5",
+      "bytes": 10362
     },
     {
       "path": "src/tests/markdown-security-test.cjs",
@@ -397,8 +397,8 @@
     },
     {
       "path": "tools/launcher/AtomicAgentLauncher.cs",
-      "sha256": "fd0d7f138bb4b07784d940dff8864aaa49a0a06be6c55c289691b3a1b6417129",
-      "bytes": 34441
+      "sha256": "28b240fbd841f8f98624f633939ba3c40d38521445e95784fd09483d718e995a",
+      "bytes": 34465
     },
     {
       "path": "tools/launcher/README.md",

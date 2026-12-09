@@ -1,4 +1,6 @@
-# Atomic Agent
+# Candy от MintCandy
+
+Candy is the desktop AI agent from [mintcandy.pro](https://mintcandy.pro) and [mintcandy.ru](https://mintcandy.ru). It supports configurable model providers, local projects and isolated tools. Existing installations, release archive filenames and internal identifiers currently retain the Atomic Agent name for update and data compatibility.
 
 Windows application for a configurable AI model, scoped project files and isolated tools.
 

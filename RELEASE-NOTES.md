@@ -1,4 +1,7 @@
-Atomic Agent 0.2.2
+Candy 0.2.3
+
+- Product identity: Candy from MintCandy, with mintcandy.pro and mintcandy.ru links. Existing installation paths, histories and update identifiers are preserved.
+- Update the maintenance regression fixture for provider model validation; production validation remains enabled.
 
 - New desktop UI based on the user's Codex reference: dark workspace, navigation rail, project chats, search, tools drawer and compact composer.
 - Select and remember models listed by the configured provider; the server validates every selected model before generation.
