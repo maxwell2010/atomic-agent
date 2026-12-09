@@ -22,3 +22,6 @@ releases/
 *.key
 *-private.xml
 updates/AtomicVerify.exe
+native/target/
+native-build/
+Candy.exe

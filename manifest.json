@@ -17,47 +17,47 @@
   "files": [
     {
       "path": ".gitattributes",
-      "sha256": "a79691a93b46e49ce460c26ef22afcc03d6eca1e63bf2edbc20e96159510f6c9",
-      "bytes": 14
+      "sha256": "cbc7700402fb5fb2a7ce025e4967cd77f5dd3c4fa6c59dfb8c107043b1ba046d",
+      "bytes": 57
     },
     {
       "path": ".gitignore",
-      "sha256": "b2ea1d6c8c4eb7326431ab88c716d4de8004e1e0c059021fc9d27f5f1838cdde",
-      "bytes": 244
+      "sha256": "dda4ac7b14a6b96022c34556a4bf8dd01d9ebdf912fa5621476ab230abd43bc3",
+      "bytes": 283
     },
     {
       "path": "ARCHITECTURE.md",
-      "sha256": "abb9c1b0f33333282fc7370531130e474a9c13da7950d76e7e8c45ea396b0521",
-      "bytes": 3668
+      "sha256": "556e9a3fc97a811592a174d33e4ff31efe176eaeac232a1868fbeb0ae45c7652",
+      "bytes": 4906
     },
     {
       "path": "PRIVACY.md",
-      "sha256": "29dc987333cfaab3d77c5653640dca310fbc1c7be8de9f52bf2e4baf003483ac",
-      "bytes": 1460
+      "sha256": "7c1302d8e1bddd3636e575bb1151add3fa4c1e57dfeb703684383d83d56279e1",
+      "bytes": 2516
     },
     {
       "path": "README.md",
-      "sha256": "41323f76b04d82a5f09813e7f9f98b0ccc872ef0b6cde1ca41e2bcdcb280e799",
-      "bytes": 5035
+      "sha256": "ef8e6d6eec46cf81ec3831eb2ba9c403f9546fb046b89886885cf2040079f94c",
+      "bytes": 5713
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "241fbb0b2d7874dd370e3fbb818ae1aad5fa8d0236d75977e8ad78426bf778af",
-      "bytes": 2297
+      "sha256": "5bced3173c9e707f0bc203468d68ddc36bf1aad818f146eac678973f97f945ab",
+      "bytes": 1142
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
-      "sha256": "3b34ac6081d78e56d341a327db4716c61350bec1d40657c7cf9bb89549274282",
-      "bytes": 2232
+      "sha256": "a801ef33a030f3baf9c01f7f33a9648c8bc11c61c2c7041b67a7dc3161cb3900",
+      "bytes": 2914
     },
     {
       "path": "UPDATES.md",
-      "sha256": "8ab856a07c1a294d4f358f93ca987d5f5bfa6d94b04cce7b594b69dbf9b5c5ab",
-      "bytes": 3168
+      "sha256": "4f21b0b3b08b00c486410c30a30e4dfdce8b947e14e23d4a86aeaab93ab607c0",
+      "bytes": 4077
     },
     {
       "path": "VERSION",
-      "sha256": "1725bfa6524c5265e7c171cf06568417d39b947fff49c242f03859479c82334b",
+      "sha256": "d915cc95d6ca8f47ae297713ed46d4e5c5d99ddd29fc3c61e263bdf305f2b5b0",
       "bytes": 6
     },
     {
@@ -86,6 +86,11 @@
       "bytes": 729
     },
     {
+      "path": "licenses/Rust-dependencies.txt",
+      "sha256": "39fc8050fd8abe78a7e02604ec877e2f5caae4bd2825e1def590d98e5266ead8",
+      "bytes": 4443177
+    },
+    {
       "path": "licenses/bootstrap-icons.txt",
       "sha256": "0fb3e11bd57e896c5a512afd64864d28a37de45d19835016c87ca1ad19ead969",
       "bytes": 1093
@@ -94,6 +99,76 @@
       "path": "licenses/playwright-Apache-2.0.txt",
       "sha256": "7fab1461b41970ff376f1c9303a637076bfaaeb71cd12dd3a1c44aaf59a1a2b9",
       "bytes": 11399
+    },
+    {
+      "path": "native/Cargo.lock",
+      "sha256": "2d754458a6c58ef30a11a846fee470e7b4285bfe259599e6e0a70816df7d7110",
+      "bytes": 120448
+    },
+    {
+      "path": "native/Cargo.toml",
+      "sha256": "147f8f332a3eeca0c08ad69bf2e5bccb7565d51476f46bc357f46535129adb88",
+      "bytes": 952
+    },
+    {
+      "path": "native/Dockerfile.build",
+      "sha256": "fc488c2f2a02cd342a20a1e1b105429d4e40ca8f355a1c7bb60a716e90b01d17",
+      "bytes": 580
+    },
+    {
+      "path": "native/build.rs",
+      "sha256": "a63f429c4dca22dc37bdcf79383a5d7e6151a277c2400418e2903f4df28a5e29",
+      "bytes": 3149
+    },
+    {
+      "path": "native/src/api.rs",
+      "sha256": "0aed9d82154053f97e93be52ff27dbca25761d7d77669eb055bff188dbdcf9d1",
+      "bytes": 38512
+    },
+    {
+      "path": "native/src/app.rs",
+      "sha256": "967b6f03a7e7a48fe24f40f107c6c005e80f765daf744693b1db71fd7bcb9cd9",
+      "bytes": 55362
+    },
+    {
+      "path": "native/src/boundary.rs",
+      "sha256": "fde798d1b87056a3d21a3eb1268ae64fd9043ab8abe109325c44b5574e08a1b4",
+      "bytes": 10067
+    },
+    {
+      "path": "native/src/icon.rs",
+      "sha256": "835c948cf54103a1283726d36ae3afaf76c382e10480ae93bfde9298fa108a6f",
+      "bytes": 2874
+    },
+    {
+      "path": "native/src/main.rs",
+      "sha256": "5f152874f856188ca5452e806f18190a508bcdd830b67f52bc13a785480a4d86",
+      "bytes": 4760
+    },
+    {
+      "path": "native/src/services.rs",
+      "sha256": "e38e41d5766ddff15f002fefea78a0ff5bcd22cffb2122557920cc3de75f87f7",
+      "bytes": 26973
+    },
+    {
+      "path": "native/src/state.rs",
+      "sha256": "76fe7ca32566c96b6468a8ca11b96f6d951f8936bf535b43d87811e9c9ea76d5",
+      "bytes": 29761
+    },
+    {
+      "path": "native/src/types.rs",
+      "sha256": "cd058bede033fdbbd15b399b4d8ca672020d6d0368ef1a9e6fd50b85b1bf190d",
+      "bytes": 2760
+    },
+    {
+      "path": "native/src/updater.rs",
+      "sha256": "d175b2269c8cafb9db35028c43e83ed3b78c45b0dec53ac4b602f54ee94f09bb",
+      "bytes": 22184
+    },
+    {
+      "path": "native/src/workspace.rs",
+      "sha256": "5cb437953050300eb5f98a334e892ee044689c428825aed575188de5cbac6cfe",
+      "bytes": 20679
     },
     {
       "path": "src/.dockerignore",
@@ -272,7 +347,7 @@
     },
     {
       "path": "src/static/index.html",
-      "sha256": "a7c948a33f373ec88867958214fb99155b0dfdbe358681d4c22baa0496ce7536",
+      "sha256": "59c26f8e7f47f4af4a87d2e90d2d6df90f43518f7a75753dc173331d974f9612",
       "bytes": 6119
     },
     {
@@ -352,8 +427,8 @@
     },
     {
       "path": "start.cmd",
-      "sha256": "a0462e4d7c4b1de2ec94abc67516d53c6ab2b53ad06f0f148ecee9257fa732bd",
-      "bytes": 229
+      "sha256": "9f39ef93acb79405996e5a0dc977abf59b82affc1b5ef82807f601db9d1891e2",
+      "bytes": 304
     },
     {
       "path": "tests/test_bootstrap.py",
@@ -387,8 +462,8 @@
     },
     {
       "path": "tools/build_bundle.py",
-      "sha256": "0e58c37c55bda18967283f5bd0c6ee123e5670dcbe2e395f914b23872609e6d1",
-      "bytes": 6686
+      "sha256": "681f5f2d215388ff355e57039608a546c062f2234a8077d8cac63620b0faf1d6",
+      "bytes": 7399
     },
     {
       "path": "tools/build_verifier.py",
@@ -412,8 +487,8 @@
     },
     {
       "path": "tools/pack_release.py",
-      "sha256": "36bb1981ff3cb6601a519f147e13d904b6f5a9cbeb7c076dd12e856b294cf506",
-      "bytes": 4391
+      "sha256": "d2faadc382f614b6f21459fece5d8094a34e8067400e9ff3d5d6a1a698cb8f7f",
+      "bytes": 4553
     },
     {
       "path": "tools/secret_check.py",

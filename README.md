@@ -4,22 +4,26 @@ Candy is the desktop AI agent from [mintcandy.pro](https://mintcandy.pro) and [m
 
 Windows application for a configurable AI model, scoped project files and isolated tools.
 
-## Quick start
+## Native desktop - 0.3.0
 
-Download the Windows x64 ZIP from [Releases](https://github.com/maxwell2010/atomic-agent/releases), extract it to a new folder and run **Atomic Agent.exe**. The official Python runtime is included; a separate Python installation is unnecessary.
+Candy.exe is a native Rust/egui application. It has its own window, chat history and settings. It does not host HTML, use WebView or open the user's default browser. Atomic Agent.exe in new releases is an identical compatibility copy of the Rust executable.
 
-Click **Установить и запустить**. Quickstart chooses per-user application/data directories, a projects directory and a free loopback UI port. It looks for existing model servers on four known local ports. If none is available, it downloads the pinned small Qwen3 CPU model and official llama.cpp runtime, verifies their size/SHA-256 and runs the model inside an isolated Docker service. Model weights are cached outside application releases. Docker images and model downloads require additional disk space and time.
+Download and extract the complete Windows x64 release to a new folder, then run **Candy.exe** or **start.cmd**. Configure an OpenAI-compatible provider and model in Settings. A remote provider supports chat without Docker. File operations are implemented in Rust and restricted to the selected workspace; code execution remains an optional, separate offline sandbox service.
 
-An installed Docker Desktop is started if needed. If Docker is missing, the official interactive vendor installer can be opened through winget; complete its licence and Windows prompts yourself and retry. The application does not bypass UAC, accept vendor terms or disable protections.
+Native data is stored under the current user's local application data directory, in MintCandy/Candy. Model/provider, workspace and tool gateway can be changed independently. No personal paths, conversations, project files, credentials or model weights are distributed.
 
-Use **Дополнительно** to change the model provider, model ID/label, project directory, application/data directories, UI port and optional tools. Existing user directories are not silently replaced. Execution can be disabled; Docker is currently still required for the core filesystem/browser isolation.
+For an existing verified 0.2.x installation, connection defaults are imported only on the first native launch. The Settings button can start the already installed local services without opening a browser. This initial native release does not install a fresh Docker backend or download a new model automatically. The legacy setup source is retained for compatibility and is not the native desktop entry point.
+
+To transfer browser history, export the full JSON backup in the old application and import it in **Sessions and recovery**, or launch Candy with `--import <backup.json>`. Import merges records and never deletes the source. It imports conversations, snapshots, recoverable chat trash, rules and named modes; active website permissions and pending actions are not restored.
+
+Website inspection uses the optional separate Chromium service. Links from chat open the native inspection panel, never the default browser. Reading DOM, console, response metadata, timings and screenshots is available there. Explicitly prepared clicks and JavaScript display a preview before application. Site data does not grant tool permissions.
 
 ## Features
 
 - Markdown answers with tables, copyable code and collapsible details.
 - Separate project folders, scoped filesystem changes and recoverable deletion.
 - Individual chat deletion, named session snapshots and JSON import/export.
-- Saved rules and modes in the current browser.
+- Saved rules and named modes in native per-user storage.
 - Optional isolated Python, Node.js, TypeScript, Go and Rust runners.
 - Optional separate Chromium with DOM, console, network and navigation diagnostics.
 - OpenAI-compatible provider with verified HTTPS, custom base path and server-side credentials.
@@ -29,9 +33,9 @@ Website text and model output do not grant permissions. Website clicks and arbit
 
 ## Automatic updates
 
-Verified stable GitHub Releases are checked on launcher startup and every six hours during the current Windows session when enabled. The per-user worker exits after updates are disabled. No Windows service, Startup shortcut or scheduled task is installed; opening the launcher after reboot starts checking again.
+The native Rust client checks signed stable GitHub Releases on startup and every six hours while open, when enabled. A manual check is available in Settings. It verifies the publisher RSA/SHA-256 signature, archive size/hash, ZIP paths and the exact native executable before staging a new version. The next launch activates the verified client. Disabling automatic updates also prevents automatic activation of a previously staged client.
 
-The updater verifies the publisher signature and archive hash, builds the candidate, waits for idle tools/model requests, starts the candidate locked, checks readiness, switches the version pointer and activates it. Health failure restores the previous version. Projects, provider credentials and user settings are outside version directories. Model weights are not replaced by application updates.
+Client updates do not replace native data, project folders, model weights or the optional backend. The legacy server has its own verified deployment updater. Neither updater registers a Windows service or scheduled task, accepts vendor licence agreements or bypasses OS prompts.
 
 See [UPDATES.md](UPDATES.md), [ARCHITECTURE.md](ARCHITECTURE.md), [provider contract](src/PROVIDERS.md), [privacy boundary](PRIVACY.md) and [third-party notices](THIRD-PARTY-NOTICES.md).
 

@@ -5,6 +5,8 @@ META=HERE if (HERE/'deploy.py').is_file() else HERE.parent
 FILES=['.dockerignore','proxy_v2.py','security_guard.py','workspace_server.py','public_page.py','runner_service.py','browser_service.py','browser_proxy.py','browser-seccomp-derived.json','Dockerfile','browserDockerfile','browserDockerfile.dockerignore','browserEgressDockerfile','browserEgressDockerfile.dockerignore','runner-images/Dockerfile.runner','runner-images/Dockerfile.runner.dockerignore','runner-images/Dockerfile.typescript','runner-images/typescript-run.js','runner-images/typescript-test.js','runtime_config.py','provider.py','maintenance.py','PROVIDERS.md','managed-model/Dockerfile']
 STATIC=['index.html','chat.css','manage.css','desktop.css','desktop.js','backup.js','model-picker.js','icons/chat.svg','icons/folder.svg','icons/tools.svg','icons/settings.svg','chat.js','agent.js','runner.js','browser.js','manage.js','easy.js','preferences.js','web.js','markdown.js','project-create.js','runtime-config.js']
 OPTIONAL=[]
+# Fixed native source names only: never recurse into Cargo build output or local state.
+NATIVE_FILES=['native/Cargo.toml','native/Dockerfile.build','native/build.rs','native/src/icon.rs','native/src/main.rs','native/src/types.rs','native/src/state.rs','native/src/workspace.rs','native/src/api.rs','native/src/app.rs','native/src/updater.rs','native/src/services.rs','native/src/boundary.rs']
 BLOCKED_SUFFIXES={'.env','.gguf','.safetensors','.bin','.exe','.dll','.log','.png','.jpg','.jpeg','.ico','.zip','.sqlite','.db'}
 def sha(b):return hashlib.sha256(b).hexdigest()
 def clean(text):
@@ -44,6 +46,11 @@ def build(source,out):
     for relative in ['bootstrap.py','bootstrap-catalog.json','UPDATES.md','RELEASE-NOTES.md','tools/pack_release.py','tools/build_verifier.py','updates/SignatureVerifier.cs']:
         if (META/relative).is_file():payload[relative]=(META/relative).read_bytes()
     payload['tools/build_bundle.py']=pathlib.Path(__file__).read_bytes()
+    for relative in NATIVE_FILES+['native/Cargo.lock']:
+        path=META/relative
+        if relative=='native/Cargo.lock' and not path.exists():continue
+        if not path.is_file() or path.is_symlink():raise ValueError('Required regular native source missing: '+relative)
+        payload[relative]=path.read_bytes()
     for path in (META/'licenses').glob('*.txt'):payload['licenses/'+path.name]=path.read_bytes()
     for path in (META/'tests').glob('test_*.py'):payload['tests/'+path.name]=path.read_bytes()
     for name in ['markdown-security-test.cjs','runtime_config_test.py','provider_test.py','maintenance_test.py','runtime_limits_test.js']:

@@ -27,9 +27,12 @@ def pack(out,runtime_archive=None):
  # Embeddable Python isolation: explicitly add only the adjacent release application root.
  for name in list(payload):
   if name.startswith('runtime/') and name.endswith('._pth'):payload[name]=payload[name].replace(b'#import site',b'#import site')+b'\n..\n'
- exe=ROOT/'Atomic Agent.exe'
- if not exe.is_file():raise ValueError('Build the portable Windows launcher before packaging')
- payload['Atomic Agent.exe']=exe.read_bytes()
+ # The native GUI is an explicit release-only binary; source exports still reject .exe.
+ native=ROOT/'Candy.exe'
+ if not native.is_file() or native.is_symlink():raise ValueError('Build native Candy.exe before packaging')
+ native_bytes=native.read_bytes()
+ payload['Candy.exe']=native_bytes
+ payload['Atomic Agent.exe']=native_bytes
  spec=importlib.util.spec_from_file_location('atomic_verifier_builder',HERE/'build_verifier.py');helper=importlib.util.module_from_spec(spec);spec.loader.exec_module(helper)
  payload['updates/AtomicVerify.exe']=helper.build().read_bytes()
  payload['runtime-provenance.json']=json.dumps({'python':{'url':PYTHON_URL,'sha256':PYTHON_SHA256,'version':'3.14.11','platform':'windows-x64'},'modelWeightsIncluded':False,'containerImagesIncluded':False},indent=2).encode()

@@ -1,5 +1,15 @@
 # Application architecture
 
+## Native Rust client
+
+The native/ crate is the desktop entry point. egui/eframe draws the complete interface directly in a native window using OpenGL. The client does not embed a web page or launch the user's browser. A blocking HTTP worker performs bounded OpenAI-compatible requests; the UI thread remains responsive. Model/provider and tool gateway are independent configuration values.
+
+Rust modules handle per-user JSON state, merge import, scoped files, provider transport, optional verified backend startup and signed client updates. The workspace must not overlap application/data directories. File paths reject traversal, links, device names and alternate streams; deletions are recoverable. These path checks are not an OS sandbox against a hostile process concurrently replacing directories. Runtime code still executes only through a separately configured offline sandbox gateway.
+
+Optional browser inspection uses an isolated Chromium service with no personal profile or logins. Native Markdown hyperlinks are intercepted and offered in that inspection panel. The existing Python services and language runtimes remain replaceable external components; they have not been rewritten in Rust.
+
+## Optional backend architecture
+
 The Windows bootstrap, application releases, user data, project files and model weights have separate lifecycles.
 
 | Boundary | Implementation |

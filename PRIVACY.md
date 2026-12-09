@@ -1,5 +1,13 @@
 # Privacy boundary
 
+## Native desktop data
+
+Native Candy stores chats, rules, modes, snapshots, recoverable chat trash and settings under the current user's local application data directory, separately from application releases and the project workspace. Existing browser history is imported only from an explicitly selected full JSON backup; the source is never deleted. Existing backup files cannot be overwritten by export. Import does not restore active website approvals or executable pending actions.
+
+The native client never reads user Chrome/Edge profiles, cookies or credentials, and does not open the default browser. A provider receives chat/rule/tool context only when a model request is made. Remote provider keys are read from a separate protected file, sent only to that provider and not included in exported history. Optional browser diagnostics observe only the isolated current session, not a user's browsing history. The public release contains no personal history, projects, settings, keys or model weights.
+
+## Optional backend and compatibility storage
+
 The exporter uses a fixed source allowlist, not recursive copying of the deployment directory. It omits environment files, secret stores, model/tokenizer/prepared pack files, image exports, compiled launcher, custom images/avatar, browser profiles, projects, chat databases, recovery storage, logs, local test results and audit reports.
 
 Text source is normalized to generic workspace/model display defaults. The export validates that source contains no absolute personal Windows/macOS/home paths or obvious literal secret assignments. The generated manifest records every exported file's hash and size; it does not record source-machine absolute paths.

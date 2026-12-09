@@ -1,5 +1,13 @@
 # Verified application updates
 
+## Native client 0.3.0 and later
+
+Candy.exe and the compatibility Atomic Agent.exe are native Rust binaries. The Rust client verifies the publisher signature and archive hash, stages only the exact root Candy.exe in its own version directory, and re-verifies it before activation on the next launch. Both automatic checks and automatic activation are controlled by the native auto_updates preference. Checks run on startup and every six hours while the app is open. No user browser, browser credentials, Python or PowerShell is used for client updates.
+
+Native updates leave the optional server backend independent. The Python deployment commands below apply to the legacy server installation, not the native client's settings or history. Client staging does not overwrite project/model/data files. There is no automatic model download in the first native client release.
+
+## Optional legacy backend updater
+
 Application updates use stable GitHub Releases from maxwell2010/atomic-agent. Model weights, projects, provider credentials and user settings are independent of application versions.
 
 A release ZIP is accompanied by a small signed manifest and a detached RSA-3072/SHA-256 signature. The installed application pins the public verification key in updates/trusted-key.xml. It verifies the signature before trusting release metadata, then checks the exact archive length and SHA-256. A public verification key is intentionally distributed; it is not a credential and cannot sign releases. The private signing key is never part of source, packages or logs. CI accesses it only through the repository Actions secret.

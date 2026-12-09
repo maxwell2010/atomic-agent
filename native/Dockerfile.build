@@ -1,0 +1,10 @@
+ARG BASE=rust@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc
+FROM ${BASE}
+USER 0:0
+RUN apt-get update && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 pkg-config cmake libx11-dev libxi-dev libxrandr-dev libxcursor-dev libgl1-mesa-dev && rm -rf /var/lib/apt/lists/*
+RUN rustup target add x86_64-pc-windows-gnu
+ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+ENV CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc
+ENV AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
+WORKDIR /work
+ENTRYPOINT ["cargo"]

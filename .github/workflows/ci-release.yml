@@ -54,6 +54,13 @@ jobs:
         run: |
           & tools/launcher/build.ps1
           & tests/launcher-smoke.ps1
+      - name: Test native Rust desktop on Windows MSVC
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          if($LASTEXITCODE -ne 0){throw 'Pinned Rust toolchain installation failed'}
+          cargo +1.100.1 test --locked --manifest-path native/Cargo.toml
+          if($LASTEXITCODE -ne 0){throw 'Native desktop tests failed'}
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: test
@@ -71,7 +78,11 @@ jobs:
         shell: pwsh
         run: |
           if($env:GITHUB_REF_NAME -ne ('v'+(Get-Content VERSION -Raw).Trim())){throw 'VERSION/tag mismatch'}
-          & tools/launcher/build.ps1
+          rustup toolchain install 1.100.1 --profile minimal
+          if($LASTEXITCODE -ne 0){throw 'Pinned Rust toolchain installation failed'}
+          cargo +1.100.1 build --locked --release --manifest-path native/Cargo.toml
+          if($LASTEXITCODE -ne 0){throw 'Native desktop build failed'}
+          Copy-Item -LiteralPath native/target/release/candy-desktop.exe -Destination Candy.exe
           python -B tools/pack_release.py --out dist
           if($LASTEXITCODE -ne 0){throw 'Packaging failed'}
           python -B tools/secret_check.py (Get-ChildItem dist/*.zip).FullName
