@@ -53,7 +53,7 @@ public static class AtomicAgentLauncher {
         using(var p=new Process()){
             var output=new StringBuilder();var gate=new object();int drained=0;
             DataReceivedEventHandler collect=(sender,e)=>{if(e.Data==null){Interlocked.Increment(ref drained);return;}lock(gate){if(output.Length<1048576)output.AppendLine(e.Data);}};
-            p.StartInfo=new ProcessStartInfo(exe,String.Join(" ",argv)){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardOutput=true,RedirectStandardError=true};
+            p.StartInfo=new ProcessStartInfo(exe,String.Join(" ",argv)){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=new UTF8Encoding(false),StandardErrorEncoding=new UTF8Encoding(false)};
             p.OutputDataReceived+=collect;p.ErrorDataReceived+=collect;p.Start();p.BeginOutputReadLine();p.BeginErrorReadLine();
             if(!p.WaitForExit(timeout)){try{p.Kill();p.WaitForExit(2000);}catch{}throw new TimeoutException("Операция не завершилась вовремя. Проверьте статус установки перед повтором.");}
             var timer=Stopwatch.StartNew();while(Volatile.Read(ref drained)<2&&timer.ElapsedMilliseconds<1000)Thread.Sleep(10);
@@ -152,6 +152,9 @@ public static class AtomicAgentLauncher {
         return 0;
     }
     [STAThread] public static int Main(string[] args){
+        // WinExe may have redirected handles without an attached console. SetOut
+        // avoids SetConsoleOutputCP, which can fail in that situation.
+        try{Console.SetOut(new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)){AutoFlush=true});Console.SetError(new StreamWriter(Console.OpenStandardError(),new UTF8Encoding(false)){AutoFlush=true});}catch{}
         if(args.Length>0&&args[0]=="--echo-args"){var echo=new string[args.Length-1];Array.Copy(args,1,echo,0,echo.Length);Console.Write(Json.Serialize(echo));return 0;}
         if(Array.IndexOf(args,"--self-test")>=0)return SelfTest();
         if(Array.IndexOf(args,"--watch-updates")>=0)return WatchUpdates();

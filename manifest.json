@@ -347,8 +347,8 @@
     },
     {
       "path": "tools/launcher/AtomicAgentLauncher.cs",
-      "sha256": "d9c790d5979679c6d87fbb13dcb2c9a40f3446a0905f44c498b5f45a3ffb6531",
-      "bytes": 33487
+      "sha256": "f88b556a401b4af0ede8bf73181a8ed46f965a3344116a8fc62817babb90f685",
+      "bytes": 33962
     },
     {
       "path": "tools/launcher/README.md",
