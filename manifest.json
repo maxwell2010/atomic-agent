@@ -117,8 +117,8 @@
     },
     {
       "path": "native/build.rs",
-      "sha256": "a63f429c4dca22dc37bdcf79383a5d7e6151a277c2400418e2903f4df28a5e29",
-      "bytes": 3149
+      "sha256": "27a22a1589a2e3530b2e62d34a878e0dc880fd8327383d4df66e16bdbb1cffbf",
+      "bytes": 3224
     },
     {
       "path": "native/src/api.rs",
@@ -127,8 +127,8 @@
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "967b6f03a7e7a48fe24f40f107c6c005e80f765daf744693b1db71fd7bcb9cd9",
-      "bytes": 55362
+      "sha256": "fc4daf3f92c3cd2ccdef83c6d334b6cd27764c121a9b638ac69ec09124b45c9f",
+      "bytes": 58413
     },
     {
       "path": "native/src/boundary.rs",
@@ -137,13 +137,13 @@
     },
     {
       "path": "native/src/icon.rs",
-      "sha256": "835c948cf54103a1283726d36ae3afaf76c382e10480ae93bfde9298fa108a6f",
-      "bytes": 2874
+      "sha256": "187ef7ab07262d5a99e371d52b57b5841a1a03e42a3a3b41598752131c2f9aef",
+      "bytes": 2998
     },
     {
       "path": "native/src/main.rs",
-      "sha256": "5f152874f856188ca5452e806f18190a508bcdd830b67f52bc13a785480a4d86",
-      "bytes": 4760
+      "sha256": "dd31d921f6bb66d8a33ed6fc6516c413a39f3106ccd24fb7fe4a7b013828229b",
+      "bytes": 4829
     },
     {
       "path": "native/src/services.rs",

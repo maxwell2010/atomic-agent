@@ -69,7 +69,10 @@ pub struct CandyApp {
 }
 impl CandyApp {
     pub fn new(cc: &eframe::CreationContext<'_>, data: PathBuf, initial: State) -> Self {
-        configure_theme(&cc.egui_ctx);
+        Self::create(&cc.egui_ctx, data, initial, true)
+    }
+    fn create(ctx: &egui::Context, data: PathBuf, initial: State, connect: bool) -> Self {
+        configure_theme(ctx);
         if let Ok(win) = std::env::var("WINDIR") {
             if let Ok(bytes) = std::fs::read(PathBuf::from(win).join("Fonts/segoeui.ttf")) {
                 let mut fonts = egui::FontDefinitions::default();
@@ -81,7 +84,7 @@ impl CandyApp {
                     .entry(egui::FontFamily::Proportional)
                     .or_default()
                     .insert(0, "system-ui".into());
-                cc.egui_ctx.set_fonts(fonts);
+                ctx.set_fonts(fonts);
             }
         }
         let projects = workspace::projects(&initial.config.workspace).unwrap_or_default();
@@ -129,7 +132,9 @@ impl CandyApp {
         app.update_rx = None;
         app.last_update = std::time::Instant::now() - std::time::Duration::from_secs(21600);
         app.update_status = "Проверка обновлений при запуске".into();
-        app.refresh_models();
+        if connect {
+            app.refresh_models();
+        }
         app
     }
     fn save(&mut self) {
@@ -450,17 +455,51 @@ impl CandyApp {
             }
         }
     }
+    fn chat_row(&mut self, ui: &mut egui::Ui, c: &Dialog) {
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 44.0).max(40.0);
+            let response = ui
+                .add_sized(
+                    [width, 30.0],
+                    egui::Button::new(&c.title)
+                        .selected(c.id == self.state.active)
+                        .truncate(),
+                )
+                .on_hover_text(&c.title);
+            if response.clicked() {
+                self.state.active = c.id.clone();
+                self.save();
+            }
+            if ui
+                .add_enabled(self.rx.is_none(), egui::Button::new("×"))
+                .on_hover_text("Переместить диалог в корзину")
+                .clicked()
+            {
+                self.confirm_delete = Some(c.id.clone());
+            }
+        });
+    }
     fn sidebar(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("sidebar")
+        egui::SidePanel::left("sidebar-v2")
             .resizable(true)
             .default_width(290.0)
-            .width_range(230.0..=420.0)
+            .width_range(250.0..=420.0)
             .frame(
                 egui::Frame::new()
                     .fill(Color32::from_rgb(27, 30, 32))
                     .inner_margin(16.0),
             )
-            .show(ctx, |ui| {
+            .show(ctx, |outer| {
+                // Child content must never enlarge the panel beyond its allocated width.
+                let (rect, _) =
+                    outer.allocate_exact_size(outer.available_size(), egui::Sense::hover());
+                let mut child = outer.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                child.set_clip_rect(rect);
+                let ui = &mut child;
                 ui.heading("Candy");
                 ui.label(RichText::new("от MintCandy").small().weak());
                 ui.add_space(12.0);
@@ -481,17 +520,18 @@ impl CandyApp {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)
                         .hint_text("Поиск по чатам и проектам")
-                        .desired_width(f32::INFINITY),
+                        .desired_width(ui.available_width()),
                 );
                 ui.add_space(10.0);
                 egui::ScrollArea::vertical()
-                    .id_salt("project-chat-list")
-                    .max_height((ui.available_height() - 170.0).max(140.0))
+                    .id_salt("project-chat-list-v2")
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .max_height((ui.available_height() - 150.0).max(120.0))
                     .show(ui, |ui| {
                         ui.label(RichText::new("Проекты").small().weak());
-                        let projects = self.projects.clone();
                         let term = self.search.to_lowercase();
-                        for p in projects {
+                        for p in self.projects.clone() {
                             let linked: Vec<Dialog> = self
                                 .state
                                 .chats
@@ -508,31 +548,27 @@ impl CandyApp {
                                 continue;
                             }
                             let selected = self.project().as_deref() == Some(&p);
-                            if ui
-                                .selectable_label(selected, format!("Папка  {p}"))
-                                .clicked()
-                            {
-                                self.select_project(&p);
-                            }
-                            for c in linked {
-                                if !term.is_empty()
-                                    && !c.title.to_lowercase().contains(&term)
-                                    && !p.to_lowercase().contains(&term)
-                                {
-                                    continue;
-                                }
-                                ui.indent(&c.id, |ui| {
-                                    let label = egui::Label::new(&c.title)
-                                        .truncate()
-                                        .sense(egui::Sense::click());
-                                    let response = ui
-                                        .add_sized([ui.available_width(), 24.0], label)
-                                        .on_hover_text(&c.title);
-                                    if response.clicked() {
-                                        self.state.active = c.id.clone();
-                                        self.save();
+                            let header =
+                                egui::CollapsingHeader::new(RichText::new(&p).color(if selected {
+                                    Color32::from_rgb(138, 208, 183)
+                                } else {
+                                    Color32::from_rgb(228, 230, 232)
+                                }))
+                                .id_salt(("project", &p))
+                                .default_open(selected)
+                                .open(if term.is_empty() { None } else { Some(true) })
+                                .show(ui, |ui| {
+                                    for c in linked {
+                                        if term.is_empty()
+                                            || p.to_lowercase().contains(&term)
+                                            || c.title.to_lowercase().contains(&term)
+                                        {
+                                            self.chat_row(ui, &c);
+                                        }
                                     }
                                 });
+                            if header.header_response.clicked() {
+                                self.select_project(&p);
                             }
                         }
                         ui.add_space(8.0);
@@ -542,33 +578,15 @@ impl CandyApp {
                         }
                         ui.add_space(14.0);
                         ui.label(RichText::new("Недавние чаты").small().weak());
-                        let dialogs = self.state.chats.clone();
-                        for c in dialogs {
-                            if !term.is_empty() && !c.title.to_lowercase().contains(&term) {
+                        for c in self.state.chats.clone() {
+                            if c.project.is_some()
+                                && self.projects.iter().any(|p| Some(p) == c.project.as_ref())
+                            {
                                 continue;
                             }
-                            ui.horizontal(|ui| {
-                                let width = (ui.available_width() - 30.0).max(40.0);
-                                let r = ui
-                                    .add_sized(
-                                        [width, 25.0],
-                                        egui::Button::new(egui::RichText::new(&c.title).size(12.5))
-                                            .selected(c.id == self.state.active)
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(&c.title);
-                                if r.clicked() {
-                                    self.state.active = c.id.clone();
-                                    self.save();
-                                }
-                                if ui
-                                    .add_enabled(self.rx.is_none(), egui::Button::new("×"))
-                                    .on_hover_text("Переместить диалог в корзину")
-                                    .clicked()
-                                {
-                                    self.confirm_delete = Some(c.id.clone());
-                                }
-                            });
+                            if term.is_empty() || c.title.to_lowercase().contains(&term) {
+                                self.chat_row(ui, &c);
+                            }
                         }
                     });
                 ui.separator();
@@ -600,7 +618,7 @@ impl CandyApp {
             });
     }
     fn composer(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("composer").frame(egui::Frame::new().fill(Color32::from_rgb(25,25,25)).inner_margin(egui::Margin{left:28,right:28,top:8,bottom:16})).show(ctx,|ui|{ui.set_max_width(920.0);if !self.notice.is_empty(){ui.label(RichText::new(&self.notice).color(Color32::from_rgb(211,173,124)));}if self.rx.is_some(){ui.horizontal(|ui|{ui.spinner();ui.label(self.logs.last().map(String::as_str).unwrap_or("Candy работает"));});}let send_shortcut=ui.input(|i|i.key_pressed(egui::Key::Enter)&&!i.modifiers.shift);let response=ui.add(egui::TextEdit::multiline(&mut self.draft).char_limit(262144).hint_text("Поручите задачу Candy").desired_rows(3).desired_width(f32::INFINITY));ui.horizontal(|ui|{
+        egui::TopBottomPanel::bottom("composer").frame(egui::Frame::new().fill(Color32::from_rgb(25,25,25)).inner_margin(egui::Margin{left:28,right:28,top:8,bottom:16})).show(ctx,|ui|{ui.set_max_width(ui.available_width().min(920.0));if !self.notice.is_empty(){ui.label(RichText::new(&self.notice).color(Color32::from_rgb(211,173,124)));}if self.rx.is_some(){ui.horizontal(|ui|{ui.spinner();ui.label(self.logs.last().map(String::as_str).unwrap_or("Candy работает"));});}let send_shortcut=ui.input(|i|i.key_pressed(egui::Key::Enter)&&!i.modifiers.shift);let response=ui.add(egui::TextEdit::multiline(&mut self.draft).char_limit(262144).hint_text("Поручите задачу Candy").desired_rows(3).desired_width(f32::INFINITY));ui.horizontal(|ui|{
   egui::ComboBox::from_id_salt("mode").selected_text(match self.state.prefs.mode.as_str(){"manual"=>"Изменения вручную","read-only"=>"Только чтение",_=>"Авто · файлы и тесты"}).show_ui(ui,|ui|{if self.rx.is_some(){ui.disable();}for(id,label)in[("auto","Авто · файлы и тесты"),("manual","Изменения вручную"),("read-only","Только чтение")]{if ui.selectable_value(&mut self.state.prefs.mode,id.into(),label).changed(){self.save();}}});
   if ui.button("Правила").clicked(){self.panel=Panel::Rules;}
   egui::ComboBox::from_id_salt("model").width(190.0).selected_text(if self.state.config.model.is_empty(){"Выберите модель"}else{&self.state.config.model}).show_ui(ui,|ui|{if self.rx.is_some(){ui.disable();}for id in self.models.clone(){if ui.selectable_value(&mut self.state.config.model,id.clone(),id).changed(){self.save();}}});
@@ -616,8 +634,15 @@ impl CandyApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let title=self.active().map(|d|d.title.clone()).unwrap_or_else(||"Новый чат".into());
-                    ui.add_sized([(ui.available_width()-440.0).max(80.0),30.0],egui::Label::new(RichText::new(&title).strong()).truncate()).on_hover_text(title);
+                    let title = self
+                        .active()
+                        .map(|d| d.title.clone())
+                        .unwrap_or_else(|| "Новый чат".into());
+                    ui.add_sized(
+                        [(ui.available_width() - 440.0).max(80.0), 30.0],
+                        egui::Label::new(RichText::new(&title).strong()).truncate(),
+                    )
+                    .on_hover_text(title);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Браузер сайта").clicked() {
                             self.panel = Panel::Browser;
@@ -642,7 +667,7 @@ impl CandyApp {
                     .id_salt("conversation")
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        ui.set_max_width(900.0);
+                        ui.set_max_width(ui.available_width().min(900.0));
                         if messages.is_empty() {
                             ui.add_space(90.0);
                             ui.heading("С чем помочь?");
@@ -675,7 +700,9 @@ impl CandyApp {
             Panel::Settings => {
                 egui::Window::new("Настройки Candy")
                     .open(&mut open)
-                    .default_width(620.0).vscroll(true).max_height(620.0)
+                    .default_width(620.0)
+                    .vscroll(true)
+                    .max_height(620.0)
                     .show(ctx, |ui| {
                         if self.rx.is_some() {
                             ui.disable();
@@ -764,7 +791,9 @@ impl CandyApp {
             Panel::Rules => {
                 egui::Window::new("Правила и режимы")
                     .open(&mut open)
-                    .default_width(660.0).vscroll(true).max_height(620.0)
+                    .default_width(660.0)
+                    .vscroll(true)
+                    .max_height(620.0)
                     .show(ctx, |ui| {
                         if self.rx.is_some() {
                             ui.disable();
@@ -810,7 +839,9 @@ impl CandyApp {
             Panel::Sessions => {
                 egui::Window::new("Сессии и восстановление")
                     .open(&mut open)
-                    .default_width(720.0).vscroll(true).max_height(620.0)
+                    .default_width(720.0)
+                    .vscroll(true)
+                    .max_height(620.0)
                     .show(ctx, |ui| {
                         if self.rx.is_some() {
                             ui.disable();
@@ -907,7 +938,9 @@ impl CandyApp {
             let mut visible = true;
             egui::Window::new("Имя сохраняемой сессии")
                 .open(&mut visible)
-                .default_width(620.0).vscroll(true).max_height(620.0)
+                .default_width(620.0)
+                .vscroll(true)
+                .max_height(620.0)
                 .show(ctx, |ui| {
                     if self.rx.is_some() {
                         ui.disable();
@@ -961,39 +994,61 @@ impl CandyApp {
     }
 }
 
-fn configure_theme(ctx:&egui::Context){
+fn configure_theme(ctx: &egui::Context) {
     ctx.set_theme(egui::ThemePreference::Dark);
-    let mut style=egui::Style::default();
-    style.visuals=egui::Visuals::dark();
-    style.spacing.item_spacing=egui::vec2(10.0,10.0);
-    style.spacing.button_padding=egui::vec2(12.0,8.0);
-    style.visuals.panel_fill=Color32::from_rgb(25,26,27);
-    style.visuals.window_fill=Color32::from_rgb(31,33,35);
-    style.visuals.extreme_bg_color=Color32::from_rgb(32,34,36);
-    style.visuals.override_text_color=Some(Color32::from_rgb(228,230,232));
-    style.visuals.widgets.inactive.bg_fill=Color32::from_rgb(43,46,49);
-    style.visuals.widgets.inactive.weak_bg_fill=Color32::from_rgb(43,46,49);
-    style.visuals.widgets.inactive.bg_stroke=egui::Stroke::new(1.0_f32,Color32::from_gray(65));
-    style.visuals.widgets.hovered.bg_fill=Color32::from_rgb(55,60,63);
-    style.visuals.widgets.hovered.weak_bg_fill=Color32::from_rgb(55,60,63);
-    style.visuals.widgets.active.bg_fill=Color32::from_rgb(56,67,65);
-    style.visuals.widgets.active.weak_bg_fill=Color32::from_rgb(56,67,65);
-    style.visuals.widgets.active.bg_stroke=egui::Stroke::new(1.0_f32,Color32::from_gray(115));
-    style.visuals.selection.bg_fill=Color32::from_rgb(46,66,61);
-    style.visuals.selection.stroke=egui::Stroke::new(1.0_f32,Color32::from_rgb(138,208,183));
-    style.text_styles.insert(egui::TextStyle::Body,egui::FontId::proportional(15.0));
-    style.text_styles.insert(egui::TextStyle::Button,egui::FontId::proportional(14.0));
-    style.text_styles.insert(egui::TextStyle::Heading,egui::FontId::proportional(24.0));
-    style.text_styles.insert(egui::TextStyle::Small,egui::FontId::proportional(11.0));
-    ctx.set_style_of(egui::Theme::Dark,style);
+    let mut style = egui::Style::default();
+    style.visuals = egui::Visuals::dark();
+    style.spacing.item_spacing = egui::vec2(10.0, 10.0);
+    style.spacing.button_padding = egui::vec2(12.0, 8.0);
+    style.visuals.panel_fill = Color32::from_rgb(25, 26, 27);
+    style.visuals.window_fill = Color32::from_rgb(31, 33, 35);
+    style.visuals.extreme_bg_color = Color32::from_rgb(32, 34, 36);
+    style.visuals.override_text_color = Some(Color32::from_rgb(228, 230, 232));
+    style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(43, 46, 49);
+    style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(43, 46, 49);
+    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_gray(65));
+    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(55, 60, 63);
+    style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(55, 60, 63);
+    style.visuals.widgets.active.bg_fill = Color32::from_rgb(56, 67, 65);
+    style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(56, 67, 65);
+    style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_gray(115));
+    style.visuals.selection.bg_fill = Color32::from_rgb(46, 66, 61);
+    style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(138, 208, 183));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, egui::FontId::proportional(24.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Small, egui::FontId::proportional(11.0));
+    ctx.set_style_of(egui::Theme::Dark, style);
 }
 
-#[cfg(test)]mod theme_tests{
+#[cfg(test)]
+mod theme_tests {
     use super::*;
-    #[test]fn system_light_theme_cannot_override_native_dark_controls(){
-        let ctx=egui::Context::default();configure_theme(&ctx);
-        let input=egui::RawInput{system_theme:Some(egui::Theme::Light),..Default::default()};
-        let _=ctx.run(input,|ctx|{assert_eq!(ctx.theme(),egui::Theme::Dark);let style=ctx.style();assert!(style.visuals.dark_mode);assert!(style.visuals.text_color().r()>200);assert!(style.visuals.widgets.inactive.bg_fill.r()<80);assert!(style.visuals.extreme_bg_color.r()<80);assert!(style.spacing.item_spacing.x>=10.0);});
+    #[test]
+    fn system_light_theme_cannot_override_native_dark_controls() {
+        let ctx = egui::Context::default();
+        configure_theme(&ctx);
+        let input = egui::RawInput {
+            system_theme: Some(egui::Theme::Light),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            assert_eq!(ctx.theme(), egui::Theme::Dark);
+            let style = ctx.style();
+            assert!(style.visuals.dark_mode);
+            assert!(style.visuals.text_color().r() > 200);
+            assert!(style.visuals.widgets.inactive.bg_fill.r() < 80);
+            assert!(style.visuals.extreme_bg_color.r() < 80);
+            assert!(style.spacing.item_spacing.x >= 10.0);
+        });
     }
 }
 impl eframe::App for CandyApp {
@@ -1008,5 +1063,53 @@ impl eframe::App for CandyApp {
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save();
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    #[test]
+    fn long_history_cannot_enlarge_sidebar_or_composer() {
+        for width in [1000.0, 1280.0, 1920.0] {
+            let ctx = egui::Context::default();
+            let mut state = State::default();
+            state.config.auto_updates = false;
+            let mut app = CandyApp::create(&ctx, PathBuf::from("unused-test-data"), state, false);
+            app.projects = vec!["test-project".into()];
+            for i in 0..15 {
+                app.state.chats.push(Dialog {
+                    id: format!("chat-{i}"),
+                    title: "Very long conversation title with spaces ".repeat(3),
+                    messages: vec![],
+                    project: if i < 2 {
+                        Some("test-project".into())
+                    } else {
+                        None
+                    },
+                });
+            }
+            app.state.active = "chat-0".into();
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 820.0),
+                    )),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    app.sidebar(ctx);
+                    let content = ctx.available_rect();
+                    assert!(content.min.x <= 421.0, "sidebar overflow: {content:?}");
+                    assert!(content.min.x >= 250.0);
+                    app.composer(ctx);
+                    let available = ctx.available_rect();
+                    assert!(available.min.x <= 421.0);
+                    assert!(available.max.x <= width + 1.0);
+                    app.central(ctx);
+                });
+            }
+        }
     }
 }
