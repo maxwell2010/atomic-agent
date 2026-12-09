@@ -1,4 +1,7 @@
-Candy 0.2.3
+Candy 0.2.4
+
+- Project selection opens that project's chat without a folder modal or reassigning the current conversation. File browsing remains a separate action.
+- Wider session-name input, visible UI version, retained message drafts and automatic UI refresh after later application updates when idle.
 
 - Product identity: Candy from MintCandy, with mintcandy.pro and mintcandy.ru links. Existing installation paths, histories and update identifiers are preserved.
 - Update the maintenance regression fixture for provider model validation; production validation remains enabled.

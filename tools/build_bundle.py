@@ -33,6 +33,9 @@ def build(source,out):
         path=source/relative
         if not path.is_file() or path.is_symlink():raise ValueError('Required regular source missing: '+relative)
         text=clean(path.read_text(encoding='utf-8-sig'))
+        if relative=='static/index.html':
+            app_version=(META/'VERSION').read_text(encoding='utf-8').strip()
+            text=re.sub(r'(<meta name="application-version" content=")[^"]*',lambda m:m.group(1)+app_version,text)
         # Compiled service images must be rebuilt from this sanitized source.
         if relative=='Dockerfile':text=text.replace('COPY static /app/static','COPY static /app/static')
         payload['src/'+relative]=text.encode()

@@ -47,6 +47,8 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'Runtime UI limits failed'}
           node tests/backup-merge-test.cjs
           if($LASTEXITCODE -ne 0){throw 'Backup merge regressions failed'}
+          node tests/project-selection-test.cjs
+          if($LASTEXITCODE -ne 0){throw 'Project navigation regressions failed'}
       - name: Build and verify Windows launcher
         shell: powershell
         run: |

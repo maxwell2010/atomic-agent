@@ -42,8 +42,8 @@
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "9a2f626bcdb445c12a3246b0c074da690c8682f5964ddfaa4d343a71ab2b42f3",
-      "bytes": 2005
+      "sha256": "241fbb0b2d7874dd370e3fbb818ae1aad5fa8d0236d75977e8ad78426bf778af",
+      "bytes": 2297
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -57,7 +57,7 @@
     },
     {
       "path": "VERSION",
-      "sha256": "3ab94c04d24986f3af288ba1cda2c0bbddbc5a89dff097182805f54578e1ea75",
+      "sha256": "1725bfa6524c5265e7c171cf06568417d39b947fff49c242f03859479c82334b",
       "bytes": 6
     },
     {
@@ -212,8 +212,8 @@
     },
     {
       "path": "src/static/agent.js",
-      "sha256": "8dd577ffb1e77f144df926f3feaa229314f8709ea4d7db6c9e307882cccf67d3",
-      "bytes": 15193
+      "sha256": "cb7caf0d1ff8c2a7fea207258412f4e12b176d37a9da194c752702c45401a850",
+      "bytes": 15692
     },
     {
       "path": "src/static/backup.js",
@@ -232,18 +232,18 @@
     },
     {
       "path": "src/static/chat.js",
-      "sha256": "8077f189e1d264ce6864cdff2b093bc2fe0ba2d61bbdfee663990ed2b549d222",
-      "bytes": 7422
+      "sha256": "377b8fe2d8689c56e417b49cbec0b6ada6060332d4bb02e8798d6e5d6909b058",
+      "bytes": 7628
     },
     {
       "path": "src/static/desktop.css",
-      "sha256": "fd781fbe91424fe29102d563607063d031714b18b3d12034e7b77cbb596d7319",
-      "bytes": 11186
+      "sha256": "a02b266699be7628d163dc80192c3f45010497c0583713b783bcb68b7f238d1c",
+      "bytes": 11503
     },
     {
       "path": "src/static/desktop.js",
-      "sha256": "ee1e94f16f0d3dbc0e9eacd0e3630658bbd8d224ba10d6908f03ec1acf7e0923",
-      "bytes": 4506
+      "sha256": "77bb3e1f56d87aa0c03a0118e2f557143126488d1c31dd3806486def44aa808a",
+      "bytes": 5746
     },
     {
       "path": "src/static/easy.js",
@@ -272,8 +272,8 @@
     },
     {
       "path": "src/static/index.html",
-      "sha256": "76e5348f77425662799efc2932957f46993329eb2a868f17e79c2c07ef24aaaa",
-      "bytes": 6070
+      "sha256": "a7c948a33f373ec88867958214fb99155b0dfdbe358681d4c22baa0496ce7536",
+      "bytes": 6119
     },
     {
       "path": "src/static/manage.css",
@@ -387,8 +387,8 @@
     },
     {
       "path": "tools/build_bundle.py",
-      "sha256": "0451f18ff93accf17391c9147aa09bcea04fd4c49cb5bfaf5967c1edf164a2f3",
-      "bytes": 6452
+      "sha256": "0e58c37c55bda18967283f5bd0c6ee123e5670dcbe2e395f914b23872609e6d1",
+      "bytes": 6686
     },
     {
       "path": "tools/build_verifier.py",

@@ -29,7 +29,7 @@
   $('composer-mode').textContent={'auto':'Авто · файлы и тесты','manual':'С подтверждением','read-only':'Только чтение'}[getAgentMode()]||'Режим работы';
   for(const row of $('projects').querySelectorAll('.managed-project-row')){
    const projectButton=row.querySelector('button');const name=projectButton?.textContent;if(!name)continue;
-   projectButton.onclick=()=>{if(busy)return;if(current()){current().project=name;save();}refreshProjects();decorate();};
+   projectButton.onclick=()=>selectAtomicProject(name);
    row.querySelector('.project-chats')?.remove();const list=document.createElement('div');list.className='project-chats';
    for(const c of chats.filter(c=>c.project===name)){const b=document.createElement('button');b.type='button';b.textContent=c.title;b.title=c.title;b.className=c.id===active?'active':'';b.disabled=busy;b.onclick=()=>selectChat(c.id);list.append(b);}
    if(list.children.length)row.append(list);
@@ -40,5 +40,11 @@
  const previousMode=atomicApplyMode;atomicApplyMode=function(){previousMode();decorate();};
  const previousBusy=setBusy;setBusy=function(value){previousBusy(value);decorate();};
  document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.body.classList.add('sidebar-open');$('chat-search').focus();}if(e.key==='Escape')document.body.classList.remove('sidebar-open');});
+ const draftKey='candy-message-draft';try{if(!$('input').value)$('input').value=sessionStorage.getItem(draftKey)||'';}catch{}
+ $('input').addEventListener('input',()=>{try{sessionStorage.setItem(draftKey,$('input').value);}catch{}});
+ const uiVersion=document.querySelector('meta[name="application-version"]')?.content;
+ const versionLabel=document.createElement('span');versionLabel.className='app-version';versionLabel.textContent=uiVersion?'v'+uiVersion:'';document.querySelector('aside footer').append(versionLabel);
+ const reloadButton=document.createElement('button');reloadButton.type='button';reloadButton.className='update-interface';reloadButton.textContent='Обновить интерфейс';reloadButton.hidden=true;reloadButton.onclick=()=>{if(busy)return;try{sessionStorage.setItem(draftKey,$('input').value);}catch{}location.reload();};document.querySelector('main header').append(reloadButton);
+ setInterval(async()=>{try{const r=await fetch('/index.html',{cache:'no-store',signal:AbortSignal.timeout(6000)});if(!r.ok)return;const next=(await r.text()).match(/name="application-version" content="([^"]+)"/);if(!next||!uiVersion||next[1]===uiVersion)return;reloadButton.hidden=false;if(!busy&&!$('input').value&&!document.querySelector('dialog[open]'))location.reload();}catch{}},30000);
  RuntimeConfig.ready.then(()=>{decorate();refreshProjects();}).catch(()=>{});decorate();
 })();

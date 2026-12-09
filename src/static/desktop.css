@@ -1,4 +1,5 @@
 /* Desktop shell follows the user's Codex reference; no external fonts or trackers. */
+#session-name{max-width:560px}#session-name label{flex-direction:column;align-items:stretch;gap:8px}#session-name input{width:100%;min-width:0;padding:10px 12px}.app-version{display:block;color:#6e777e;font-size:10px;margin-top:8px}.update-interface{font-size:11px;color:#c9b391;border-color:#5a5043;padding:6px 9px}
 .brand-byline{display:block;color:#828b92;font-size:11px;letter-spacing:0;font-weight:400;margin-top:1px}.brand-links{display:flex;flex-wrap:wrap;gap:12px;margin:6px 0}.brand-links a{color:#969fa6;font-size:11px;text-decoration:none}.brand-links a:hover{text-decoration:underline;color:#dfe3e6}
 .app-rail{flex:0 0 54px!important;max-width:54px;margin:0;overflow:visible}
 #file-browser .file-path-controls>button{width:auto;border:1px solid #464b50;border-radius:8px;text-align:center;padding:8px 14px}
