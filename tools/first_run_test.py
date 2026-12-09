@@ -248,10 +248,10 @@ def download_verified(release_version, work):
 
 def require_closed_default_port():
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.settimeout(1)
+        probe.settimeout(5)
         result = probe.connect_ex(('127.0.0.1', 8089))
     if result not in (errno.ECONNREFUSED, 10061):
-        raise ValueError('Default provider port must be verifiably closed before the unconfigured smoke')
+        raise ValueError('Default provider port must be verifiably closed before the unconfigured smoke; socketCode=' + str(int(result)))
 
 
 def default_cli_smoke(exe, release_version, env, work, reports):

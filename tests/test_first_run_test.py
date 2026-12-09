@@ -183,10 +183,11 @@ class FirstRunVerifierTests(unittest.TestCase):
             probe = factory.return_value.__enter__.return_value
             probe.connect_ex.return_value = first.errno.ECONNREFUSED
             first.require_closed_default_port()
+            probe.settimeout.assert_called_once_with(5)
             probe.connect_ex.assert_called_once_with(('127.0.0.1', 8089))
             for value in (0, first.errno.ETIMEDOUT, first.errno.EACCES):
                 probe.connect_ex.return_value = value
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, 'socketCode=' + str(value) + '$'):
                     first.require_closed_default_port()
 
     def test_local_mock_catalog_and_static_chat_response(self):
