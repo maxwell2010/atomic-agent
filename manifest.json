@@ -42,8 +42,8 @@
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "1423f5d55203aeb9b07f2dbcbda99fced6de5565f20a5b5905de024c8ea537fb",
-      "bytes": 987
+      "sha256": "3b339405751b6166be9dec8a49f306aeda670e7daf6c877425b000524fa8682f",
+      "bytes": 1232
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -57,7 +57,7 @@
     },
     {
       "path": "VERSION",
-      "sha256": "71015c979ccb0fc8a0be7ca0ae83046ab045cdc2c8faa09fb2f0f7e440f9b4a6",
+      "sha256": "998f6b887ed7a6ef44e84210d0237b715bed42ea7254f48dc418afec0a484103",
       "bytes": 6
     },
     {
@@ -207,8 +207,8 @@
     },
     {
       "path": "src/static/agent.js",
-      "sha256": "47b0ec27191d76ec360199dd9d01384d48aff0bd015eaa32767b797b7ee85b7f",
-      "bytes": 15033
+      "sha256": "8dd577ffb1e77f144df926f3feaa229314f8709ea4d7db6c9e307882cccf67d3",
+      "bytes": 15193
     },
     {
       "path": "src/static/browser.js",
@@ -217,8 +217,8 @@
     },
     {
       "path": "src/static/chat.css",
-      "sha256": "10b1858e04cb870e76483bdaefed82e7680a67ea7a620b6eb01ee922f0181fba",
-      "bytes": 12100
+      "sha256": "9ce740e5dd138b06b61a3cca7131a95073c7b0b884cb8af82caca933d1211c66",
+      "bytes": 12697
     },
     {
       "path": "src/static/chat.js",

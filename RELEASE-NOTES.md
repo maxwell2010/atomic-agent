@@ -1,4 +1,7 @@
-Atomic Agent 0.2.1
+Atomic Agent 0.2.2
+
+- Add wrapping controls and consistent gaps in the workspace folder dialog, including file lists.
+- Remove the inner blue focus outline from the chat composer; retain a subtle outer focus border and keyboard focus indicators on other controls.
 
 - Portable Windows launcher and first-run configuration.
 - Configurable project storage and OpenAI-compatible provider with verified HTTPS and server-side credentials.
