@@ -45,7 +45,7 @@ class DistributionTests(unittest.TestCase):
         with self.assertRaises(ValueError):d.verify_manifest()
     def test_invalid_parameters(self):
         d=load('deploy_validation',ROOT/'deploy.py')
-        cases=[dict(project='BAD NAME'),dict(workspace='relative'),dict(provider='https://model.example/v1'),dict(provider='http://user:password@model.example/v1'),dict(provider='http://model.example/other'),dict(provider='http://localhost:1234/v1'),dict(model='bad model'),dict(workspace=str(self.base/'installation'/'nested')),dict(workspace=str(pathlib.Path(self.base.anchor)))]
+        cases=[dict(project='BAD NAME'),dict(workspace='relative'),dict(provider='ftp://model.example/v1'),dict(provider='http://user:password@model.example/v1'),dict(provider='http://model.example/v1?secret=x'),dict(provider='http://localhost:1234/v1'),dict(model='bad model'),dict(workspace=str(self.base/'installation'/'nested')),dict(workspace=str(pathlib.Path(self.base.anchor)))]
         for changes in cases:
             with self.subTest(changes=changes),self.assertRaises(ValueError):d.validate(self.arguments(**changes))
     def test_check_does_not_create_target(self):

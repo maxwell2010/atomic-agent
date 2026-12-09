@@ -1,5 +1,8 @@
 """Check or prepare an independent core deployment. Does not install software or start Docker."""
 import argparse,hashlib,json,os,pathlib,re,secrets,shutil,subprocess,sys
+sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent))
+sys.dont_write_bytecode=True
+import deployment
 from urllib.parse import urlsplit
 ROOT=pathlib.Path(__file__).resolve().parent
 def validate(a):
@@ -13,9 +16,19 @@ def validate(a):
     dest=pathlib.Path(a.install_dir).resolve();work=pathlib.Path(a.workspace).resolve()
     if dest==work or dest in work.parents or work in dest.parents:raise ValueError('Installation and projects must be separate, non-nested directories')
     u=urlsplit(a.provider)
-    if u.scheme!='http' or not u.hostname or u.username or u.password or u.path.rstrip('/')!='/v1' or u.query or u.fragment:raise ValueError('Current adapter supports only credential-free HTTP base URLs ending /v1. HTTPS/auth need the documented provider refactor.')
+    if u.scheme not in ('http','https') or not u.hostname or u.username or u.password or u.query or u.fragment or any(ord(c)<33 for c in a.provider):raise ValueError('Use HTTP/HTTPS provider base URL without credentials, query or fragment')
     if u.hostname in ('localhost','127.0.0.1','::1'):raise ValueError('Docker localhost points to the container; use an explicitly reachable model service, e.g. host.docker.internal')
-    port=u.port or 80
+    port=u.port or (443 if u.scheme=='https' else 80)
+    if getattr(a,'provider_loopback_host',False) and u.hostname!='host.docker.internal':raise ValueError('Loopback relay is only allowed for host.docker.internal')
+    if u.port is not None and not 1<=u.port<=65535:raise ValueError('Provider port must be 1-65535')
+    if not 1024<=getattr(a,'ui_port',8088)<=65535:raise ValueError('UI port must be 1024-65535')
+    label=getattr(a,'model_label',None)
+    if label is not None and (not label.strip() or len(label)>120 or any(ord(c)<32 for c in label)):raise ValueError('Invalid model label')
+    data=getattr(a,'data_dir',None)
+    if data:
+        if not pathlib.Path(data).is_absolute():raise ValueError('Data directory must be absolute')
+        data=deployment.safe_directory(data)
+        if data==dest or dest/'versions' in data.parents or data==work or data in work.parents or work in data.parents:raise ValueError('Data directory overlaps protected application or project directories')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}',a.model):raise ValueError('Invalid model identifier')
     return u.hostname,port,dest,work
 def verify_manifest():
@@ -33,29 +46,26 @@ def verify_manifest():
         if path.is_file():actual.add(path.resolve())
     if actual!=expected:raise ValueError('Unexpected or missing source files')
 def prepare(a):
-    host,port,dest,work=validate(a);verify_manifest()
-    docker=shutil.which('docker');checks={'manifest':True,'docker_cli':bool(docker),'python':sys.version.split()[0],'platform':sys.platform,'mode':a.mode,'executionBackend':a.execution_backend,'model':a.model,'provider':a.provider,'workspace':str(work),'installation':str(dest),'downloads':False,'software_installed':False,'containers_started':False}
+    host,port,dest,work=validate(a)
+    if a.mode in ('build','start','stop','status'):
+        return deployment.lifecycle(dest,a.mode,getattr(a,'timeout',180),getattr(a,'data_dir',None))
+    verify_manifest()
+    docker=deployment.find_docker()
+    checks={'manifest':True,'docker_cli':bool(docker),'python':sys.version.split()[0],'platform':sys.platform,'mode':a.mode,'executionBackend':a.execution_backend,'model':a.model,'provider':a.provider,'workspace':str(work),'installation':str(dest),'downloads':False,'software_installed':False,'containers_started':False}
     if docker:
         r=subprocess.run([docker,'compose','version','--short'],capture_output=True,text=True,timeout=10);checks['compose']=r.stdout.strip() if r.returncode==0 else None
-    if a.execution_backend=='docker':raise ValueError('Runner deployment is not automated in this foundation. Use disabled; runner images/source are included for the documented integration work.')
+        try:
+            r=subprocess.run([docker,'info','--format','{{.OSType}}'],capture_output=True,text=True,timeout=10);checks['docker_engine']=r.stdout.strip() if r.returncode==0 else None
+        except subprocess.TimeoutExpired:checks['docker_engine']=None
+    checks['prerequisites_ready']=bool(docker and checks.get('compose') and checks.get('docker_engine')=='linux')
     if a.mode=='check':return checks
-    if dest.exists() and any(dest.iterdir()):raise ValueError('Installation destination must be absent or empty; existing installations are never overwritten')
-    dest.mkdir(parents=True,exist_ok=True);work.mkdir(parents=True,exist_ok=True)
-    shutil.copytree(ROOT/'src',dest/'src')
-    # Secrets created for this target only. Never copied from the original machine.
-    secret='BROWSER_PROXY_TOKEN='+secrets.token_urlsafe(48)+'\n'
-    p=dest/'browser.env';p.write_text(secret,encoding='utf-8');os.chmod(p,0o600)
-    config={'provider':a.provider,'modelId':a.model,'workspaceRoot':str(work),'executionBackend':'disabled','project':a.project,'features':{'browser':False,'execution':False},'status':'prepared-only; build/launch require explicit local review'}
-    (dest/'settings.json').write_text(json.dumps(config,indent=2),encoding='utf-8')
-    image=a.project+'-core:local'
-    common={'image':image,'pull_policy':'never','user':'65534:65534','read_only':True,'cap_drop':['ALL'],'security_opt':['no-new-privileges:true'],'mem_limit':'256m','pids_limit':64}
-    api={**common,'build':{'context':'./src'},'environment':{'UPSTREAM_HOST':host,'UPSTREAM_PORT':str(port),'MODEL_ID':a.model,'MODEL_LABEL':a.model,'WORKSPACE_ROOT':str(work),'EXECUTION_BACKEND':'disabled','BROWSER_ENABLED':'false'},'ports':['127.0.0.1:8088:8080'],'networks':['front','workspace-net'],'depends_on':['workspace']}
-    workspace={**common,'command':['python','-I','/app/workspace_server.py'],'volumes':[{'type':'bind','source':str(work),'target':'/workspace'}],'networks':['workspace-net'],'dns':['127.0.0.1'],'tmpfs':['/tmp:rw,noexec,nosuid,size=16m']}
-    compose={'services':{'api':api,'workspace':workspace},'networks':{'front':{},'workspace-net':{'internal':True}}}
-    (dest/'compose.json').write_text(json.dumps(compose,indent=2),encoding='utf-8')
-    checks['prepared']=True;checks['secret_created']=True;checks['warning']='Browser/execution omitted; no native executor. Docker required for core. Review docs before manually building/starting.'
+    config=deployment.prepare(ROOT,a,dest,work)
+    checks.update(prepared=True,release=config['release'],url='http://127.0.0.1:'+str(config['uiPort'])+'/')
     return checks
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('--mode',choices=['check','prepare'],default='check');p.add_argument('--install-dir',required=True);p.add_argument('--workspace',required=True);p.add_argument('--provider',required=True);p.add_argument('--model',required=True);p.add_argument('--project',default='atomic-agent');p.add_argument('--execution-backend',choices=['disabled','docker'],default='disabled')
-    try:print(json.dumps(prepare(p.parse_args()),indent=2))
-    except Exception as e:print(json.dumps({'error':str(e),'containers_started':False,'software_installed':False}));raise SystemExit(1)
+    p=argparse.ArgumentParser();p.add_argument('--mode',choices=['check','prepare','build','start','stop','status'],default='check');p.add_argument('--install-dir',required=True);p.add_argument('--workspace',required=True);p.add_argument('--provider',required=True);p.add_argument('--model',required=True);p.add_argument('--model-label');p.add_argument('--project',default='atomic-agent');p.add_argument('--execution-backend',choices=['disabled','docker'],default='disabled');p.add_argument('--browser-enabled',choices=['true','false'],default='false');p.add_argument('--ui-port',type=int,default=8088);p.add_argument('--provider-key-file');p.add_argument('--data-dir');p.add_argument('--provider-loopback-host',choices=['true','false'],default='false');p.add_argument('--managed-model',choices=['true','false'],default='false');p.add_argument('--managed-model-path');p.add_argument('--managed-runtime-archive');p.add_argument('--timeout',type=int,default=180)
+    try:
+        args=p.parse_args();args.browser_enabled=args.browser_enabled=='true';args.managed_model=args.managed_model=='true';args.provider_loopback_host=args.provider_loopback_host=='true';print(json.dumps(prepare(args),indent=2))
+    except Exception as e:
+        mode=getattr(locals().get('args'),'mode',None)
+        print(json.dumps({'error':str(e),'operation':mode,'containers_started':None if mode=='start' else False,'software_installed':False}));raise SystemExit(1)

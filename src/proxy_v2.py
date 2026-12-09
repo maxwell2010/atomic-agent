@@ -15,12 +15,17 @@ from public_page import inspect as inspect_public_page
 
 from runtime_config import load_config
 RUNTIME_CONFIG = load_config()
-UPSTREAM = RUNTIME_CONFIG['upstreamHost']
-UPSTREAM_PORT = RUNTIME_CONFIG['upstreamPort']
+from provider import Provider, ProviderError, load_api_key
+PROVIDER = Provider(RUNTIME_CONFIG, load_api_key())
 ALLOWED_GET = {'/health', '/v1/models', '/props'}
 ALLOWED_POST = {'/v1/chat/completions', '/v1/messages', '/v1/responses'}
-ALLOWED_HOSTS = {'127.0.0.1:8088', 'localhost:8088', '127.0.0.1:8080', 'localhost:8080', 'atomic-agent-api:8080'}
+ALLOWED_HOSTS = RUNTIME_CONFIG['allowedHosts']
+ALLOWED_ORIGINS = RUNTIME_CONFIG['allowedOrigins']
 WORKSPACE_TOKEN = secrets.token_urlsafe(32)
+from maintenance import MaintenanceGate, runner_status, initial_lease
+MAINTENANCE = MaintenanceGate(startup_lease=initial_lease(os.environ))
+def probe_runners():
+    return runner_status(RUNTIME_CONFIG['public']['executionBackend']=='docker')
 
 class Proxy(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'
@@ -29,8 +34,32 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         if self.headers.get('Sec-Fetch-Site') not in (None, 'same-origin', 'none'):
             self.reject(403,'Same-origin workspace requests only'); return
         origin=self.headers.get('Origin')
-        if origin and origin not in ('http://127.0.0.1:8088','http://localhost:8088'):
+        if origin and origin not in ALLOWED_ORIGINS:
             self.reject(403,'Workspace origin is not allowed'); return
+        if path in ('/workspace/update-status','/workspace/update-lock'):
+            if not secrets.compare_digest(self.headers.get('X-Workspace-Token',''),WORKSPACE_TOKEN):
+                self.reject(403,'Workspace token required');return
+            if path=='/workspace/update-status' and self.command=='GET':
+                self.json_reply(200,MAINTENANCE.status(probe_runners));return
+            if path=='/workspace/update-lock' and self.command=='POST':
+                try:
+                    if self.headers.get('Content-Type','').split(';')[0]!='application/json':raise ValueError()
+                    length=self.headers.get('Content-Length','')
+                    if not re.fullmatch('[0-9]{1,4}',length) or not 0<int(length)<=1024:raise ValueError()
+                    self.connection.settimeout(10);body=self.rfile.read(int(length))
+                    if len(body)!=int(length):raise ValueError()
+                    obj=json.loads(body)
+                    if not isinstance(obj,dict):raise ValueError()
+                    if obj.get('action')=='begin' and set(obj)=={'action'}:
+                        lease=MAINTENANCE.begin(probe_runners)
+                        self.json_reply(200,lease) if lease else self.reject(409,'Application is busy or runner status is unavailable')
+                        return
+                    if obj.get('action')=='end' and set(obj)=={'action','lease'} and isinstance(obj['lease'],str) and len(obj['lease'])<=128:
+                        self.json_reply(200,{'released':True}) if MAINTENANCE.end(obj['lease']) else self.reject(409,'Maintenance lease is invalid or expired')
+                        return
+                    raise ValueError()
+                except (ValueError,OSError):self.reject(400,'Invalid maintenance request');return
+            self.reject(404,'Path is not allowed');return
         if self.command=='GET' and path=='/workspace/session':
             data=json.dumps({'token':WORKSPACE_TOKEN,'root':RUNTIME_CONFIG['public']['workspaceRoot']}).encode()
         elif self.command=='POST' and path in ('/workspace/tool','/workspace/apply','/workspace/discard','/workspace/pending','/workspace/run','/workspace/run-status','/workspace/run-cancel','/workspace/web-read','/workspace/browser'):
@@ -99,7 +128,22 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
         self.close_connection = True
 
+    def json_reply(self,status,value):
+        data=json.dumps(value).encode()
+        self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(data)
+
     def forward(self):
+        # Count every potentially mutating request, including model streaming, until its final cleanup.
+        try:path=urllib.parse.urlsplit(self.path).path
+        except ValueError:path=''
+        tracked=self.command=='POST' and path!='/workspace/update-lock'
+        if tracked and not MAINTENANCE.enter():
+            self.reject(503,'Application is temporarily locked for update');return
+        try:return self._forward()
+        finally:
+            if tracked:MAINTENANCE.leave()
+
+    def _forward(self):
         try:
             validate_headers(self.headers)
         except GuardError as exc:
@@ -107,13 +151,8 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         if self.headers.get('Host', '').lower() not in ALLOWED_HOSTS:
             self.reject(403, 'Host is not allowed'); return
         origin = self.headers.get('Origin')
-        if origin:
-            try:
-                parsed = urllib.parse.urlsplit(origin)
-            except ValueError:
-                self.reject(403, 'Origin is not allowed'); return
-            if parsed.scheme not in ('http', 'https') or parsed.hostname not in ('127.0.0.1', 'localhost'):
-                self.reject(403, 'Origin is not allowed'); return
+        if origin and origin not in ALLOWED_ORIGINS:
+            self.reject(403, 'Origin is not allowed'); return
         try:
             path = urllib.parse.urlsplit(self.path).path
         except ValueError:
@@ -156,33 +195,45 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         if self.command == 'POST':
             try:
                 validate_json(body, path)
+                obj=json.loads(body)
+                requested=obj.get('max_completion_tokens',obj.get('max_tokens'))
+                if requested is not None and requested>RUNTIME_CONFIG['public']['outputLimit']:
+                    raise GuardError('Configured output token limit exceeded')
             except GuardError as exc:
                 self.reject(400, str(exc)); return
-        upstream = http.client.HTTPConnection(UPSTREAM, UPSTREAM_PORT, timeout=1800)
         sent = False
+        upstream = None
         try:
-            upstream.request(self.command, path, body=body or None, headers={'Content-Type': 'application/json'})
-            response = upstream.getresponse()
+            if self.command == 'GET' and path == '/health':
+                status, result = PROVIDER.health()
+                data=json.dumps(result).encode()
+                self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(data);return
+            upstream, response = PROVIDER.open(self.command, path, body or None)
+            if response.status >= 400:
+                self.reject(response.status if 400 <= response.status <= 599 else 502, 'Provider request failed (HTTP '+str(response.status)+')');return
             self.send_response(response.status)
-            self.send_header('Content-Type', response.getheader('Content-Type', 'application/json'))
-            self.send_header('Cache-Control', 'no-store')
-            self.send_header('Connection', 'close')
-            self.end_headers()
-            sent = True
-            while chunk := response.read1(65536):
-                self.wfile.write(chunk)
-                self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
+            content_type=response.getheader('Content-Type','application/json').split(';',1)[0].strip().lower()
+            self.send_header('Content-Type', 'text/event-stream; charset=utf-8' if content_type=='text/event-stream' else 'application/json; charset=utf-8')
+            self.send_header('Cache-Control','no-store')
+            self.send_header('Connection','close')
+            self.send_header('X-Content-Type-Options','nosniff')
+            self.end_headers();sent=True
+            for chunk in PROVIDER.chunks(response):
+                self.wfile.write(chunk);self.wfile.flush()
+        except (BrokenPipeError,ConnectionResetError):
             pass
         except Exception:
-            if not sent:
-                self.reject(502, 'Model service unavailable')
+            if not sent:self.reject(502,'Model provider unavailable')
         finally:
-            upstream.close()
-            self.close_connection = True
+            if upstream is not None:upstream.close()
+            self.close_connection=True
+
+    def log_message(self, fmt, *args):
+        # Request targets and bodies may contain private data. Do not log them.
+        pass
 
     do_GET = forward
     do_POST = forward
 
 if __name__ == '__main__':
-    http.server.ThreadingHTTPServer(('0.0.0.0', 8080), Proxy).serve_forever()
+    http.server.ThreadingHTTPServer(('0.0.0.0', RUNTIME_CONFIG['listenPort']), Proxy).serve_forever()

@@ -37,7 +37,7 @@ class RuntimeConfigTests(unittest.TestCase):
                 self.assertEqual(status,200);self.assertEqual(cfg['modelId'],'vendor/alternative')
                 self.assertEqual(cfg['workspaceRoot'],('E'+':'+chr(92)+'Projects'))
                 self.assertFalse(cfg['capabilities']['execution']);self.assertFalse(cfg['capabilities']['browser'])
-                self.assertEqual(set(cfg),{'modelId','modelLabel','workspaceRoot','executionBackend','capabilities'})
+                self.assertEqual(set(cfg),{'modelId','modelLabel','workspaceRoot','executionBackend','capabilities','contextLimit','outputLimit'})
                 status,session=request('GET','/workspace/session');self.assertEqual(status,200)
                 self.assertEqual(session['root'],('E'+':'+chr(92)+'Projects'))
                 with patch('http.client.HTTPConnection', wraps=http.client.HTTPConnection) as connection:

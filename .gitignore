@@ -14,3 +14,11 @@ models/
 *.sqlite*
 *.zip
 .atomic-trash/
+Atomic Agent.exe
+dist/
+releases/
+*.pfx
+*.p12
+*.key
+*-private.xml
+updates/AtomicVerify.exe

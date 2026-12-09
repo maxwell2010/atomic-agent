@@ -2,9 +2,9 @@
 import argparse,hashlib,json,pathlib,re,zipfile,os
 HERE=pathlib.Path(__file__).resolve().parent
 META=HERE if (HERE/'deploy.py').is_file() else HERE.parent
-FILES=['.dockerignore','proxy_v2.py','security_guard.py','workspace_server.py','public_page.py','runner_service.py','browser_service.py','browser_proxy.py','browser-seccomp-derived.json','Dockerfile','browserDockerfile','browserDockerfile.dockerignore','browserEgressDockerfile','browserEgressDockerfile.dockerignore','runner-images/Dockerfile.runner','runner-images/Dockerfile.typescript','runner-images/typescript-run.js','runner-images/typescript-test.js']
+FILES=['.dockerignore','proxy_v2.py','security_guard.py','workspace_server.py','public_page.py','runner_service.py','browser_service.py','browser_proxy.py','browser-seccomp-derived.json','Dockerfile','browserDockerfile','browserDockerfile.dockerignore','browserEgressDockerfile','browserEgressDockerfile.dockerignore','runner-images/Dockerfile.runner','runner-images/Dockerfile.runner.dockerignore','runner-images/Dockerfile.typescript','runner-images/typescript-run.js','runner-images/typescript-test.js','runtime_config.py','provider.py','maintenance.py','PROVIDERS.md','managed-model/Dockerfile']
 STATIC=['index.html','chat.css','manage.css','chat.js','agent.js','runner.js','browser.js','manage.js','easy.js','preferences.js','web.js','markdown.js','project-create.js','runtime-config.js']
-OPTIONAL=['runtime_config.py']
+OPTIONAL=[]
 BLOCKED_SUFFIXES={'.env','.gguf','.safetensors','.bin','.exe','.dll','.log','.png','.jpg','.jpeg','.ico','.zip','.sqlite','.db'}
 def sha(b):return hashlib.sha256(b).hexdigest()
 def clean(text):
@@ -36,15 +36,17 @@ def build(source,out):
         # Compiled service images must be rebuilt from this sanitized source.
         if relative=='Dockerfile':text=text.replace('COPY static /app/static','COPY static /app/static')
         payload['src/'+relative]=text.encode()
-    for relative in ['.gitattributes','.gitignore','deploy.py','install.ps1','README.md','ARCHITECTURE.md','PRIVACY.md','THIRD-PARTY-NOTICES.md']:
+    for relative in ['.gitattributes','.gitignore','VERSION','deploy.py','deployment.py','updater.py','install.ps1','start.cmd','README.md','ARCHITECTURE.md','PRIVACY.md','THIRD-PARTY-NOTICES.md','updates/crypto.ps1','updates/trusted-key.xml','tools/secret_check.py','tools/launcher/AtomicAgentLauncher.cs','tools/launcher/build.ps1','tools/launcher/README.md']:
         payload[relative]=(META/relative).read_bytes()
+    for relative in ['bootstrap.py','bootstrap-catalog.json','UPDATES.md','RELEASE-NOTES.md','tools/pack_release.py','tools/build_verifier.py','updates/SignatureVerifier.cs']:
+        if (META/relative).is_file():payload[relative]=(META/relative).read_bytes()
     payload['tools/build_bundle.py']=pathlib.Path(__file__).read_bytes()
     for path in (META/'licenses').glob('*.txt'):payload['licenses/'+path.name]=path.read_bytes()
     for path in (META/'tests').glob('test_*.py'):payload['tests/'+path.name]=path.read_bytes()
-    for name in ['markdown-security-test.cjs','runtime_config_test.py']:
+    for name in ['markdown-security-test.cjs','runtime_config_test.py','provider_test.py','maintenance_test.py','runtime_limits_test.js']:
         test=source/'test-results'/name
         if not test.exists():test=source/'tests'/name
-        if test.is_file():payload['src/tests/'+name]=clean(test.read_text()).encode()
+        if test.is_file():payload['src/tests/'+name]=clean(test.read_text(encoding='utf-8-sig')).encode('utf-8')
     for name,data in payload.items():
         data=data.decode('utf-8-sig').replace('\r\n','\n').replace('\r','\n').encode('utf-8')
         payload[name]=data

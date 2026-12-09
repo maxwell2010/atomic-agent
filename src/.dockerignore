@@ -5,5 +5,7 @@
 !workspace_server.py
 !public_page.py
 !runtime_config.py
+!provider.py
+!maintenance.py
 !static
 !static/**

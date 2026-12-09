@@ -1,37 +1,54 @@
-# Atomic Agent - clean source foundation
+# Atomic Agent
 
-This is a source-only development export, not a complete portable installation or a ready-to-run offline installer. It excludes all model weights, prepared inference packs, container images, credentials, personal projects, chat histories, logs, screenshots and the machine-specific Windows launcher.
+Windows application for a configurable AI model, scoped project files and isolated tools.
 
-Python 3 and Docker Desktop/Engine with Compose are prerequisites. Installing Docker, enabling virtualization, accepting vendor terms, installing drivers, obtaining model weights and choosing a compatible inference server remain explicit target-machine steps. This package never downloads software or starts containers automatically.
+## Quick start
 
-`install.ps1` defaults to check mode. Supply an absolute installation directory, a separate absolute project root, a credential-free HTTP OpenAI-compatible provider base URL ending `/v1`, and a model identifier. The check verifies the bundle manifest and available prerequisites without creating directories or secrets. `-Mode prepare` explicitly creates an independent configuration and new secret. It never overwrites an existing installation. No existing browser profile or localStorage is exported.
+Download the Windows x64 ZIP from [Releases](https://github.com/maxwell2010/atomic-agent/releases), extract it to a new folder and run **Atomic Agent.exe**. The official Python runtime is included; a separate Python installation is unnecessary.
 
-Equivalent CLI:
+Click **Установить и запустить**. Quickstart chooses per-user application/data directories, a projects directory and a free loopback UI port. It looks for existing model servers on four known local ports. If none is available, it downloads the pinned small Qwen3 CPU model and official llama.cpp runtime, verifies their size/SHA-256 and runs the model inside an isolated Docker service. Model weights are cached outside application releases. Docker images and model downloads require additional disk space and time.
+
+An installed Docker Desktop is started if needed. If Docker is missing, the official interactive vendor installer can be opened through winget; complete its licence and Windows prompts yourself and retry. The application does not bypass UAC, accept vendor terms or disable protections.
+
+Use **Дополнительно** to change the model provider, model ID/label, project directory, application/data directories, UI port and optional tools. Existing user directories are not silently replaced. Execution can be disabled; Docker is currently still required for the core filesystem/browser isolation.
+
+## Features
+
+- Markdown answers with tables, copyable code and collapsible details.
+- Separate project folders, scoped filesystem changes and recoverable deletion.
+- Individual chat deletion, named session snapshots and JSON import/export.
+- Saved rules and modes in the current browser.
+- Optional isolated Python, Node.js, TypeScript, Go and Rust runners.
+- Optional separate Chromium with DOM, console, network and navigation diagnostics.
+- OpenAI-compatible provider with verified HTTPS, custom base path and server-side credentials.
+- Versioned application updates, idle gating and rollback.
+
+Website text and model output do not grant permissions. Website clicks and arbitrary JavaScript retain explicit approval. Project execution has no network and runs from a bounded copy, without host write access. Compatibility and tool-call quality depend on the selected model; the small CPU fallback is a starter model, not a quality substitute for a large coding model.
+
+## Automatic updates
+
+Verified stable GitHub Releases are checked on launcher startup and every six hours during the current Windows session when enabled. The per-user worker exits after updates are disabled. No Windows service, Startup shortcut or scheduled task is installed; opening the launcher after reboot starts checking again.
+
+The updater verifies the publisher signature and archive hash, builds the candidate, waits for idle tools/model requests, starts the candidate locked, checks readiness, switches the version pointer and activates it. Health failure restores the previous version. Projects, provider credentials and user settings are outside version directories. Model weights are not replaced by application updates.
+
+See [UPDATES.md](UPDATES.md), [ARCHITECTURE.md](ARCHITECTURE.md), [provider contract](src/PROVIDERS.md), [privacy boundary](PRIVACY.md) and [third-party notices](THIRD-PARTY-NOTICES.md).
+
+The update signature is application-level RSA verification, not Windows Authenticode signing. Obtain the initial ZIP only from the trusted repository. A broad clean-Windows/GPU certification matrix, a Docker-free executor and a selected licence for the original application code remain release-governance work; no universal security certificate is claimed.
+
+## Development
 
 ```text
-python deploy.py --mode check --install-dir <absolute-install-dir> --workspace <absolute-project-root> --provider http://host.docker.internal:1234/v1 --model <model-id>
+python -B tools/build_verifier.py
+python -B -m unittest discover -s tests -v
+python -B src/tests/runtime_config_test.py
+python -B src/tests/provider_test.py
+python -B src/tests/maintenance_test.py
+node src/tests/markdown-security-test.cjs
+node src/tests/runtime_limits_test.js
+powershell -NoProfile -File tests/launcher-smoke.ps1
+python -B tools/refresh_manifest.py
 ```
 
-For `prepare`, use a fresh directory. Review generated `settings.json` and `compose.json`; then build/start only through separate explicit commands on the target machine. The generated Compose core contains only API/UI and scoped filesystem service. Its port is currently fixed to loopback 8088. Other instances using that port must be stopped or a future port refactor completed. Its model provider must be reachable from Docker; localhost inside a container is not the host. A model server running directly on the target should bind an appropriate local Docker-reachable interface and enforce its own access policy.
+Opt-in Docker integration tests are in tests/deployment_smoke.py and tests/managed_model_smoke.py. They use independent projects and ports. The managed test downloads only explicitly pinned catalog artifacts into a supplied cache.
 
-Supported provider contract is currently HTTP, custom host/port, `/v1` paths and model ID. The UI also requires a working provider `GET /health` response compatible with its readiness check. Many otherwise OpenAI-compatible servers do not implement this endpoint, so they require a health adapter before use. HTTPS providers, API-key authentication, custom base paths, non-OpenAI APIs and universal model tool-call compatibility are not implemented. Model files do not determine their compatibility simply by having an OpenAI-like endpoint. Existing Qwen-oriented token filtering remains conservative and may reject some other providers' requests.
-
-Execution backend is explicit: `disabled` is implemented in this foundation. `docker` is recognized but preparation refuses it until the full runner deployment is configured; it never falls back to native shell. Docker is still required for the core web/filesystem deployment. Browser and five sandbox runner sources are retained for further integration, but their deployment is omitted from this minimal generator. Runtime configuration gates disabled browser/execution features in both the API and UI; they must not be described as enabled in this generated core.
-
-## Remaining product work
-
-- Provider adapter: HTTPS/TLS, authorization secrets, custom base path, contract tests against multiple models.
-- Single validated application configuration for project root, provider, ports and service names.
-- Full optional browser and runner deployment generation and image builds from trusted, pinned inputs.
-- Replace machine-specific compiled launcher with configuration-driven launch/UI startup checks.
-- Install target hardware checks, resource sizing, model acquisition/preparation and license acceptance.
-- Signed reproducible releases, complete dependency SBOM and verification of target Docker/WSL security features (Landlock and Chromium sandbox).
-- Choose an explicit license for the original application code before publishing a repository. No project license has been assigned by this export.
-
-Build Docker images from these sanitized sources rather than exporting the original machine's existing images. Images can contain earlier hardcoded paths or branding even if their external configuration is changed. Runtime tests performed on the original machine do not certify another PC.
-
-## Source regression tests and re-export
-
-Run `python -B -m unittest discover -s tests -v` for distribution/privacy tests. They use synthetic temporary fixtures, reject tampering and extra source files, and never read real secrets/projects. Run `node src/tests/markdown-security-test.cjs` for safe Markdown rendering tests and `python -B src/tests/runtime_config_test.py` for runtime configuration/gating tests.
-
-The allowlist exporter is included as `tools/build_bundle.py`. To re-export this source repository, use `python tools/build_bundle.py --source src --out <new-export-directory>`. The output directory/archive must not already exist. Test and rebuild the manifest after source changes; a stale manifest intentionally causes installer checks to fail.
+Push a tag matching VERSION to publish a release automatically after tests and secret scans. The private publisher signing key belongs only in protected local publisher storage and the repository Actions secret, never in Git or artifacts. The public verification key is intentionally included.

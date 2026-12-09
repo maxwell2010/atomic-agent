@@ -183,7 +183,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def respond(self,status,obj):
         data=json.dumps(obj,ensure_ascii=False).encode();self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(data)
     def do_GET(self):
-        if self.path=='/health':self.respond(200,{'service':'atomic-runner','runtime':RUNTIME,'ready':True});return
+        if self.path=='/health':
+            with LOCK:
+                health={'service':'atomic-runner','runtime':RUNTIME,'ready':True,'busy':BUSY.locked(),'active_jobs':sum(1 for job in JOBS.values() if not job.get('done',False))}
+            self.respond(200,health);return
         self.respond(404,{'error':'Unknown endpoint'})
     def do_POST(self):
         try:
