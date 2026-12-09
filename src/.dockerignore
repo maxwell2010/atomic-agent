@@ -1,0 +1,9 @@
+*
+!Dockerfile
+!proxy_v2.py
+!security_guard.py
+!workspace_server.py
+!public_page.py
+!runtime_config.py
+!static
+!static/**

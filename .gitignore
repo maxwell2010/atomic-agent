@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.env
+.env*
+settings.json
+compose.json
+state/
+backups/
+projects/
+models/
+*.gguf
+*.safetensors
+*.log
+*.sqlite*
+*.zip
+.atomic-trash/

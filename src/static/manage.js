@@ -1,0 +1,43 @@
+'use strict';
+// Copies only dialog text and a relative project name. Never restores capabilities or proposals.
+function atomicSessionClean(source) {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('Неверный формат сессии');
+  if (!Array.isArray(source.messages) || source.messages.length > 1000) throw new Error('Слишком много сообщений или неверный формат');
+  let total=0;
+  const messages=source.messages.map(m=>{
+    if (!m || !['user','assistant'].includes(m.role) || typeof m.content!=='string' || m.content.length>262144) throw new Error('Недопустимое сообщение');
+    total+=m.content.length;if(total>1000000)throw new Error('Сессия слишком велика');
+    return {role:m.role,content:m.content};
+  });
+  const result={title:typeof source.title==='string'?source.title.slice(0,100):'Восстановленный диалог',messages};
+  if(typeof source.project==='string' && source.project.length<256 && /^[^\\/:<>"|?*\x00-\x1f]+$/.test(source.project) && !['.','..','.atomic-trash'].includes(source.project.toLowerCase()) && !/[. ]$/.test(source.project)) result.project=source.project;
+  return result;
+}
+(()=>{
+ const SNAP='atomic-sessions-v1',TRASH='atomic-chat-trash-v1';
+ function stored(key){try{const a=JSON.parse(localStorage.getItem(key));return Array.isArray(a)?a.slice(0,20):[];}catch{return [];}}
+ function put(key,value){localStorage.setItem(key,JSON.stringify(value.slice(0,20)));}
+ function notify(text){$('notice').textContent=text;}
+ function safeAction(fn){return async()=>{if(busy){notify('Дождитесь завершения работы агента.');return;}try{await fn();}catch(e){notify(e.message);}};}
+ function button(text,action,className=''){const b=document.createElement('button');b.type='button';b.textContent=text;b.className=className;b.onclick=safeAction(action);return b;}
+ function restore(source){const clean=atomicSessionClean(source);if(chats.length>=100)throw new Error('Достигнут лимит 100 диалогов. Удалите ненужный диалог.');const c={...clean,id:crypto.randomUUID(),restoredSession:true};chats.unshift(c);active=c.id;const run=$('run-mode');if(run)run.checked=false;if(typeof resetBrowserAccess==='function')resetBrowserAccess();const autofix=$("auto-fix");if(autofix)autofix.checked=false;save();render();if(typeof refreshProjects==='function')refreshProjects();return c;}
+ function eraseChat(id){const c=chats.find(x=>x.id===id);if(!c)return;const backup=atomicSessionClean(c);const trash=stored(TRASH);trash.unshift({id:crypto.randomUUID(),date:new Date().toISOString(),dialog:backup});put(TRASH,trash);chats=chats.filter(x=>x.id!==id);if(active===id)active=chats[0]?.id;save();if(!current())fresh();else render();notify('Диалог перемещён в корзину сессий.');}
+ const originalHistory=history;
+ history=function(){originalHistory();for(const node of [...$('history').children]){const title=node.textContent;const index=[...$('history').children].indexOf(node);const c=chats[index];if(!c)continue;const row=document.createElement('div');row.className='managed-chat-row';node.replaceWith(row);row.append(node);const remove=button('×',()=>eraseChat(c.id),'remove-dialog');remove.title='Удалить диалог: '+title;remove.setAttribute('aria-label','Удалить диалог: '+title);remove.disabled=busy;row.append(remove);}};
+ // Sidebar projects are refreshed asynchronously by the existing filesystem UI.
+ const originalProjects=refreshProjects;
+ function decorateProjects(){for(const node of [...$('projects').children]){if(node.tagName!=='BUTTON'||node.parentElement.classList.contains('managed-project-row'))continue;const name=node.textContent;const row=document.createElement('div');row.className='managed-project-row';node.replaceWith(row);row.append(node);const remove=button('×',async()=>{if(!current())throw new Error('Сначала откройте диалог');const p=await workspace('tool',{action:'delete',path:name});const proposal={ticket:p.pending,action:p.action,path:p.path,diff:p.diff};current().proposals||=[];current().proposals.push(proposal);save();proposalCards();showProposal(proposal);},'remove-project');remove.title='Удалить проект '+name;remove.setAttribute('aria-label','Удалить проект '+name);remove.disabled=busy;row.append(remove);}};
+ refreshProjects=async function(){await originalProjects();decorateProjects();};
+ new MutationObserver(decorateProjects).observe($('projects'),{childList:true});
+ const manager=document.createElement('dialog');manager.id='session-manager';document.body.append(manager);
+ const importInput=document.createElement('input');importInput.type='file';importInput.accept='.json,application/json';importInput.hidden=true;document.body.append(importInput);
+ importInput.onchange=safeAction(async()=>{const file=importInput.files[0];importInput.value='';if(!file)return;if(file.size>2*1024*1024)throw new Error('Файл сессии больше 2 МиБ');const payload=JSON.parse(await file.text());if(payload.format!=='atomic-agent-session'||payload.version!==1)throw new Error('Неизвестный формат экспорта');restore(payload.dialog);manager.close();notify('Диалог импортирован. Запуск кода отключён до вашего выбора.');});
+ function exportDialog(dialog){const payload={format:'atomic-agent-session',version:1,exported_at:new Date().toISOString(),dialog:atomicSessionClean(dialog)};const data=JSON.stringify(payload,null,2);const blob=new Blob([data],{type:'application/json'});if(blob.size>2*1024*1024)throw new Error('Сессия больше 2 МиБ');const url=URL.createObjectURL(blob);const link=document.createElement('a');link.href=url;link.download='atomic-session-'+new Date().toISOString().slice(0,10)+'.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+ const nameDialog=document.createElement('dialog');nameDialog.id='session-name';document.body.append(nameDialog);
+ function saveSnapshot(){const c=current();if(!c)throw new Error('Нет текущего диалога');const snapshot=atomicSessionClean(c);nameDialog.replaceChildren();const h=document.createElement('h2');h.textContent='Сохранить сессию';const label=document.createElement('label');label.textContent='Имя сессии';const input=document.createElement('input');input.value=c.title;input.maxLength=100;input.setAttribute('aria-label','Имя сессии');label.append(input);const actions=document.createElement('div');actions.className='session-actions';actions.append(button('Сохранить снимок',()=>{const items=stored(SNAP);items.unshift({id:crypto.randomUUID(),name:input.value.trim().slice(0,100)||'Сессия',date:new Date().toISOString(),dialog:snapshot});put(SNAP,items);nameDialog.close();if(manager.open)showSessions();notify('Снимок сессии сохранён в этом браузере.');}),button('Отмена',()=>nameDialog.close()));nameDialog.append(h,label,actions);nameDialog.showModal();input.focus();}
+ function showSessions(){manager.replaceChildren();const h=document.createElement('h2');h.textContent='Сохранённые сессии';const intro=document.createElement('p');intro.textContent='Диалоги сохраняются автоматически. Именованные снимки фиксируют состояние; экспорт позволяет перенести диалог в другой браузер. Сохраняются последние 20 снимков и 20 удалённых диалогов.';const actions=document.createElement('div');actions.className='session-actions';actions.append(button('Сохранить текущую',saveSnapshot),button('Экспорт текущей',()=>exportDialog(current())),button('Импорт JSON',()=>importInput.click()));manager.append(h,intro,actions);
+ function section(title,key){const heading=document.createElement('h3');heading.textContent=title;manager.append(heading);const entries=stored(key);if(!entries.length){const empty=document.createElement('p');empty.className='session-empty';empty.textContent='Пока пусто';manager.append(empty);}for(const item of entries){const row=document.createElement('div');row.className='session-row';const label=document.createElement('span');label.textContent=(item.name||item.dialog?.title||'Диалог')+' · '+new Date(item.date).toLocaleString('ru-RU');const load=button('Восстановить',()=>{restore(item.dialog);manager.close();notify('Создан восстановленный диалог. Запуск кода отключён до вашего выбора.');});const exp=button('Экспорт',()=>exportDialog(item.dialog));row.append(label,load,exp);manager.append(row);}}
+ section('Снимки',SNAP);section('Удалённые диалоги',TRASH);manager.append(button('Закрыть',()=>manager.close()));if(!manager.open)manager.showModal();}
+ const controls=document.createElement('div');controls.className='session-sidebar-controls';controls.append(button('Сохранить сессию',saveSnapshot),button('Сессии и восстановление',showSessions));document.querySelector('.workspace-controls').after(controls);
+ history();refreshProjects();
+})();

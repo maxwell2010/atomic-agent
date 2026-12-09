@@ -1,0 +1,6 @@
+FROM node@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+RUN npm install --global --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org typescript@7.0.2 @types/node@22.20.7 && npm cache clean --force
+COPY typescript-run.js typescript-test.js /runner/
+ENV NODE_PATH=/usr/local/lib/node_modules
+USER 65534:65534
+WORKDIR /workspace

@@ -1,0 +1,8 @@
+ARG BASE
+FROM ${BASE}
+USER 0:0
+RUN apt-get update && apt-get install -y --no-install-recommends python3 libseccomp2 && rm -rf /var/lib/apt/lists/*
+COPY runner_service.py /runner/runner_service.py
+COPY runner-images/typescript-run.js runner-images/typescript-test.js /runner/
+ENV PYTHONDONTWRITEBYTECODE=1
+CMD ["python3", "-I", "/runner/runner_service.py"]

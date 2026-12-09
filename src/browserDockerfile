@@ -1,0 +1,6 @@
+FROM mcr.microsoft.com/playwright/python@sha256:330d401ae23c905896a0c26c66c36fc971b621519e7b11b435a8328d7bf6e031
+RUN pip install --no-cache-dir playwright==1.64.1
+COPY browser_service.py public_page.py /app/
+ENV PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
+USER pwuser
+CMD ["python3","-I","/app/browser_service.py"]
