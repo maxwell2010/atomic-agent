@@ -57,8 +57,8 @@
     },
     {
       "path": "licenses/playwright-Apache-2.0.txt",
-      "sha256": "45873d00a0dd243596deb4aa23b2493b3d1f0671921bf2538ea431d7380220eb",
-      "bytes": 11601
+      "sha256": "7fab1461b41970ff376f1c9303a637076bfaaeb71cd12dd3a1c44aaf59a1a2b9",
+      "bytes": 11399
     },
     {
       "path": "src/.dockerignore",
@@ -242,8 +242,8 @@
     },
     {
       "path": "tools/build_bundle.py",
-      "sha256": "bfaefb289bd774c3e3f447a6833d0bbbe97186d70f6943a67b2ab6db9dabeb23",
-      "bytes": 5500
+      "sha256": "744b9ab6c43cd0c343ad659ce8b00a71220537663e64ded93df61c0f046845aa",
+      "bytes": 5630
     }
   ]
 }

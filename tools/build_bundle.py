@@ -45,7 +45,10 @@ def build(source,out):
         test=source/'test-results'/name
         if not test.exists():test=source/'tests'/name
         if test.is_file():payload['src/tests/'+name]=clean(test.read_text()).encode()
-    for name,data in payload.items():check_private(name,data)
+    for name,data in payload.items():
+        data=data.decode('utf-8-sig').replace('\r\n','\n').replace('\r','\n').encode('utf-8')
+        payload[name]=data
+        check_private(name,data)
     manifest={'format':1,'kind':'source-only foundation; not a complete offline installer','privacy':{'allowlist_only':True,'excluded':['runtime env/secrets','chat histories','projects','logs/reports/screenshots','custom avatars/icons','models/tokenizers/packs','container images/volumes','compiled Windows launcher']},'files':[{'path':name,'sha256':sha(data),'bytes':len(data)} for name,data in sorted(payload.items())]}
     payload['manifest.json']=json.dumps(manifest,indent=2).encode()
     archive=out.with_suffix('.zip')
