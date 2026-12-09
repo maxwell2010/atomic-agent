@@ -42,7 +42,7 @@
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "053a94d35c8d7cdab268f277de959e19542fd93148b66e587fbee9e13553f8dd",
+      "sha256": "1423f5d55203aeb9b07f2dbcbda99fced6de5565f20a5b5905de024c8ea537fb",
       "bytes": 987
     },
     {
@@ -57,7 +57,7 @@
     },
     {
       "path": "VERSION",
-      "sha256": "1f930dd1f133c1f97a94fe3acb8db34372cf4c01ffdb2b3ff4ca72f9494121e9",
+      "sha256": "71015c979ccb0fc8a0be7ca0ae83046ab045cdc2c8faa09fb2f0f7e440f9b4a6",
       "bytes": 6
     },
     {
@@ -382,8 +382,8 @@
     },
     {
       "path": "updates/crypto.ps1",
-      "sha256": "01436abbb1184f1ceea0aeaffc64d46267a18b4afaf375e86d2c8bd9d97d554f",
-      "bytes": 1407
+      "sha256": "f63fa5e11dc65faca1c5a7c2fff56e73e399175149fee5051c129e0b522e4bae",
+      "bytes": 1414
     },
     {
       "path": "updates/trusted-key.xml",

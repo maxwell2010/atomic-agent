@@ -1,4 +1,4 @@
-Atomic Agent 0.2.0
+Atomic Agent 0.2.1
 
 - Portable Windows launcher and first-run configuration.
 - Configurable project storage and OpenAI-compatible provider with verified HTTPS and server-side credentials.

@@ -25,3 +25,4 @@ try {
   }
  }
 } catch {Write-Error 'Cryptographic operation failed';exit 1} finally {$rsa.Dispose()}
+exit 0
