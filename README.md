@@ -1,47 +1,62 @@
 # Candy от MintCandy
 
-Candy is the desktop AI agent from [mintcandy.pro](https://mintcandy.pro) and [mintcandy.ru](https://mintcandy.ru). It supports configurable model providers, local projects and isolated tools. Existing installations, release archive filenames and internal identifiers currently retain the Atomic Agent name for update and data compatibility.
+Candy - настольный ИИ-агент от [mintcandy.pro](https://mintcandy.pro) и [mintcandy.ru](https://mintcandy.ru). Работает с выбранной моделью, папками проектов и изолированными инструментами. **Русский язык используется по умолчанию в интерфейсе, ответах агента и основной документации.** Язык ответа можно изменить в правилах пользователя.
 
-Windows application for a configurable AI model, scoped project files and isolated tools.
+Название Atomic Agent сохранено в адресе репозитория, именах архивов и внутренних идентификаторах для совместимости обновлений и данных.
 
-## Native desktop - 0.3.1
+## Установка и первый запуск
 
-Candy.exe is a native Rust/egui application. It has its own window, chat history and settings. It does not host HTML, use WebView or open the user's default browser. Atomic Agent.exe in new releases is an identical compatibility copy of the Rust executable.
+Скачайте архив Windows x64 из [раздела выпусков](https://github.com/maxwell2010/atomic-agent/releases), распакуйте его целиком в новую папку и запустите **Candy.exe** или **start.cmd**. Устанавливать Rust для запуска не нужно. `Atomic Agent.exe` в новых выпусках - идентичная копия приложения для совместимости.
 
-Download and extract the complete Windows x64 release to a new folder, then run **Candy.exe** or **start.cmd**. Configure an OpenAI-compatible provider and model in Settings. A remote provider supports chat without Docker. File operations are implemented in Rust and restricted to the selected workspace; code execution remains an optional, separate offline sandbox service.
+При первом запуске доступны два варианта:
 
-Native data is stored under the current user's local application data directory, in MintCandy/Candy. Model/provider, workspace and tool gateway can be changed independently. No personal paths, conversations, project files, credentials or model weights are distributed.
+- **Подключить сервер модели**: укажите адрес готового OpenAI-совместимого сервера и выберите модель из его списка. Локальная модель и внешний провайдер настраиваются отдельно от приложения.
+- **Только файлы**: работа с файлами проектов и сессиями вручную. Для ИИ-чата позже потребуется подключить модель в настройках.
 
-For an existing verified 0.2.x installation, connection defaults are imported only on the first native launch. The Settings button can start the already installed local services without opening a browser. This initial native release does not install a fresh Docker backend or download a new model automatically. The legacy setup source is retained for compatibility and is not the native desktop entry point.
+Candy не выбирает сервер автоматически, не скачивает веса модели и не устанавливает Docker при первом запуске. Для чата с внешним провайдером и встроенной работы с файлами Docker не требуется. Запуск кода и проверка сайтов используют дополнительные изолированные службы.
 
-To transfer browser history, export the full JSON backup in the old application and import it in **Sessions and recovery**, or launch Candy with `--import <backup.json>`. Import merges records and never deletes the source. It imports conversations, snapshots, recoverable chat trash, rules and named modes; active website permissions and pending actions are not restored.
+Это ранний выпуск. Совместимость и качество вызовов инструментов зависят от выбранной модели. Полная проверка на всех вариантах чистой Windows и видеокарт не заявляется.
 
-Website inspection uses the optional separate Chromium service. Links from chat open the native inspection panel, never the default browser. Reading DOM, console, response metadata, timings and screenshots is available there. Explicitly prepared clicks and JavaScript display a preview before application. Site data does not grant tool permissions.
+## Собственное приложение
 
-## Features
+Candy написана на Rust с интерфейсом egui и открывается в собственном окне. Она не использует HTML, WebView или профиль пользовательского браузера. Настройки и история хранятся отдельно для каждого пользователя в локальном каталоге данных `MintCandy/Candy`.
 
-- Markdown answers with tables, copyable code and collapsible details.
-- Separate project folders, scoped filesystem changes and recoverable deletion.
-- Individual chat deletion, named session snapshots and JSON import/export.
-- Saved rules and named modes in native per-user storage.
-- Optional isolated Python, Node.js, TypeScript, Go and Rust runners.
-- Optional separate Chromium with DOM, console, network and navigation diagnostics.
-- OpenAI-compatible provider with verified HTTPS, custom base path and server-side credentials.
-- Versioned application updates, idle gating and rollback.
+Модель, адрес провайдера, папка проектов и шлюз инструментов меняются независимо. В выпуск не входят личные пути, чаты, проекты, ключи или веса моделей. Файловые операции ограничены выбранной рабочей папкой; выполнение кода доступно через отдельную песочницу без сети.
 
-Website text and model output do not grant permissions. Website clicks and arbitrary JavaScript retain explicit approval. Project execution has no network and runs from a bounded copy, without host write access. Compatibility and tool-call quality depend on the selected model; the small CPU fallback is a starter model, not a quality substitute for a large coding model.
+Для существующей проверенной установки 0.2.x параметры подключения переносятся при первом запуске нативного клиента. В настройках можно запустить уже установленные локальные службы. Установка нового backend и загрузка модели пока выполняются отдельно; старые исходники установщика сохранены для совместимости.
 
-## Automatic updates
+## Возможности
 
-The native Rust client checks signed stable GitHub Releases on startup and every six hours while open, when enabled. A manual check is available in Settings. It verifies the publisher RSA/SHA-256 signature, archive size/hash, ZIP paths and the exact native executable before staging a new version. The next launch activates the verified client. Disabling automatic updates also prevents automatic activation of a previously staged client.
+- Ответы с Markdown, таблицами, копированием кода и раскрывающимися блоками.
+- Отдельные папки проектов, чтение и изменение файлов, удаление с сохранением в служебной корзине.
+- Удаление отдельных чатов, именованные снимки сессий, импорт и экспорт JSON.
+- Сохранение правил и именованных режимов.
+- Выбор модели и OpenAI-совместимого провайдера, проверка HTTPS и подключение файла ключа.
+- Дополнительные изолированные среды Python, Node.js, TypeScript, Go и Rust.
+- Отдельный Chromium: текст страницы, HTML/DOM, консоль, метаданные запросов, время загрузки и скриншоты.
+- Проверка подписанных обновлений клиента с подготовкой новой версии и возможностью отката.
 
-Client updates do not replace native data, project folders, model weights or the optional backend. The legacy server has its own verified deployment updater. Neither updater registers a Windows service or scheduled task, accepts vendor licence agreements or bypasses OS prompts.
+Сайты и ответы модели не предоставляют разрешений. Клики и произвольный JavaScript требуют предварительного просмотра и подтверждения. Код запускается из ограниченной копии проекта без доступа на запись к файлам основной системы. Маленькая резервная CPU-модель подходит для первого знакомства и не заменяет большую модель для программирования.
 
-See [UPDATES.md](UPDATES.md), [ARCHITECTURE.md](ARCHITECTURE.md), [provider contract](src/PROVIDERS.md), [privacy boundary](PRIVACY.md) and [third-party notices](THIRD-PARTY-NOTICES.md).
+## Перенос истории
 
-The update signature is application-level RSA verification, not Windows Authenticode signing. Obtain the initial ZIP only from the trusted repository. A broad clean-Windows/GPU certification matrix, a Docker-free executor and a selected licence for the original application code remain release-governance work; no universal security certificate is claimed.
+В старом приложении экспортируйте полную резервную копию JSON и импортируйте её через **Сессии и восстановление**. Также доступен параметр `--import <backup.json>`.
 
-## Development
+Импорт объединяет чаты, снимки, корзину чатов, правила и именованные режимы; исходные данные не удаляются. Активные разрешения сайтов и неподтверждённые действия не восстанавливаются.
+
+## Автоматические обновления
+
+При включённой настройке клиент проверяет стабильные выпуски GitHub при запуске и затем каждые шесть часов работы. В настройках доступна ручная проверка. До подготовки обновления проверяются подпись издателя RSA/SHA-256, размер и хеш архива, пути ZIP и исполняемый файл. Подготовленная версия активируется при следующем запуске. Отключение автообновлений запрещает и автоматическую активацию ранее подготовленного клиента.
+
+**Версии 0.3.0 и 0.3.1 необходимо обновить вручную**: в них обнаружена ошибка запроса метаданных GitHub (HTTP 415), исправляемая в 0.3.2.
+
+Обновление клиента не заменяет историю, проекты, веса модели или отдельный backend. Обновления локального сервера проверяются его собственным механизмом. Приложение не регистрирует службу Windows или задание планировщика и не обходит системные запросы.
+
+Подпись пакета проверяется самим приложением и не является подписью Windows Authenticode. Первый архив скачивайте только из доверенного репозитория.
+
+Подробнее: [обновления](UPDATES.md), [архитектура](ARCHITECTURE.md), [контракт провайдеров](src/PROVIDERS.md), [границы приватности](PRIVACY.md), [сторонние компоненты и лицензии](THIRD-PARTY-NOTICES.md). Часть технических документов пока написана на английском. Лицензия на оригинальный код приложения пока не выбрана; условия сторонних компонентов сохранены отдельно.
+
+## Разработка и проверки
 
 ```text
 python -B tools/build_verifier.py
@@ -55,6 +70,6 @@ powershell -NoProfile -File tests/launcher-smoke.ps1
 python -B tools/refresh_manifest.py
 ```
 
-Opt-in Docker integration tests are in tests/deployment_smoke.py and tests/managed_model_smoke.py. They use independent projects and ports. The managed test downloads only explicitly pinned catalog artifacts into a supplied cache.
+Дополнительные интеграционные проверки Docker находятся в `tests/deployment_smoke.py` и `tests/managed_model_smoke.py`. Они используют отдельные проекты и порты. Тест управляемой модели скачивает только явно закреплённые артефакты каталога в указанное хранилище.
 
-Push a tag matching VERSION to publish a release automatically after tests and secret scans. The private publisher signing key belongs only in protected local publisher storage and the repository Actions secret, never in Git or artifacts. The public verification key is intentionally included.
+Публикация тега, совпадающего с `VERSION`, запускает тесты, поиск секретов, сборку и выпуск. Закрытый ключ издателя хранится только в защищённом локальном хранилище и секрете GitHub Actions. Публичный ключ проверки намеренно включён в приложение.

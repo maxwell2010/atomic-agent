@@ -1,19 +1,19 @@
-# Privacy boundary
+# Границы конфиденциальности
 
-## Native desktop data
+## Данные нативного приложения
 
-Native Candy stores chats, rules, modes, snapshots, recoverable chat trash and settings under the current user's local application data directory, separately from application releases and the project workspace. Existing browser history is imported only from an explicitly selected full JSON backup; the source is never deleted. Existing backup files cannot be overwritten by export. Import does not restore active website approvals or executable pending actions.
+Нативный Candy хранит чаты, правила, режимы, снимки, восстанавливаемую корзину диалогов и настройки в локальной папке данных текущего пользователя, отдельно от релизов приложения и workspace проектов. Существующая история веб-интерфейса импортируется только из явно выбранной полной JSON-копии; исходник не удаляется. Экспорт не перезаписывает существующие резервные файлы. Импорт не восстанавливает действующие разрешения на действия с сайтами и подготовленные исполняемые действия.
 
-The native client never reads user Chrome/Edge profiles, cookies or credentials, and does not open the default browser. A provider receives chat/rule/tool context only when a model request is made. Remote provider keys are read from a separate protected file, sent only to that provider and not included in exported history. Optional browser diagnostics observe only the isolated current session, not a user's browsing history. The public release contains no personal history, projects, settings, keys or model weights.
+Нативный клиент не читает пользовательские профили Chrome/Edge, cookies и учётные данные и не открывает браузер по умолчанию. Провайдер получает контекст чата, правил и инструментов только при запросе к модели. Ключ удалённого провайдера читается из отдельного защищённого файла, передаётся только этому провайдеру и не включается в экспорт истории. Необязательная диагностика браузера видит только текущую изолированную сессию, а не историю пользователя. Публичный релиз не содержит личную историю, проекты, настройки, ключи или веса моделей.
 
-## Optional backend and compatibility storage
+## Необязательный backend и совместимое хранилище
 
-The exporter uses a fixed source allowlist, not recursive copying of the deployment directory. It omits environment files, secret stores, model/tokenizer/prepared pack files, image exports, compiled launcher, custom images/avatar, browser profiles, projects, chat databases, recovery storage, logs, local test results and audit reports.
+Экспортёр использует фиксированный список разрешённых исходников, а не рекурсивно копирует папку развёртывания. Он исключает environment-файлы, хранилища секретов, модели/токенизаторы/подготовленные packs, выгрузки образов, скомпилированное средство запуска, пользовательские изображения/аватар, профили браузера, проекты, базы чатов, хранилище восстановления, журналы, локальные результаты тестов и отчёты аудита.
 
-Text source is normalized to generic workspace/model display defaults. The export validates that source contains no absolute personal Windows/macOS/home paths or obvious literal secret assignments. The generated manifest records every exported file's hash and size; it does not record source-machine absolute paths.
+Текстовые исходники приводятся к общим отображаемым настройкам workspace/модели. Проверка экспорта отклоняет личные абсолютные пути Windows/macOS/home и очевидные присваивания секретов литералами. Созданный manifest записывает хеш и размер каждого экспортированного файла, но не абсолютные пути исходного компьютера.
 
-This privacy check reduces accidental leakage; it is not a universal secret detector. Review the allowlist and diff before publishing. Do not copy deployment directories or Docker volumes into the repository. Never commit generated `browser.env`, target `settings.json`, project data or model assets.
+Эта проверка уменьшает риск случайной утечки, но не обнаруживает любые секреты. Перед публикацией проверьте список разрешённых файлов и diff. Не копируйте папки развёртывания или Docker volumes в репозиторий. Не добавляйте в Git созданный `browser.env`, целевой `settings.json`, данные проектов и файлы моделей.
 
-`check` mode creates nothing. `prepare` creates fresh random credentials on the target instead of reading existing credentials. Keep prepared installations separate from source exports. Windows secret-file ACL validation remains required before enabling optional browser services; Python chmod alone does not establish a Windows user-only ACL.
+Режим `check` ничего не создаёт. Режим `prepare` создаёт новые случайные учётные данные на целевой машине вместо чтения существующих. Храните подготовленные установки отдельно от экспорта исходников. Перед включением необязательных служб браузера обязательна проверка Windows ACL файлов секретов: одного Python chmod недостаточно, чтобы ограничить доступ только текущим пользователем.
 
-No package was installed and no existing Compose was changed during export validation. No GitHub publication is performed by these tools.
+При проверке экспорта пакеты не устанавливались и существующий Compose не менялся. Экспорт и его проверка не выполняют публикацию на GitHub.

@@ -91,7 +91,24 @@ fn allowed(url: &Url) -> bool {
         ]
         .contains(&url.host_str().unwrap_or(""))
 }
-fn fetch(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+#[derive(Clone, Copy)]
+enum FetchKind {
+    Metadata,
+    Asset,
+}
+fn request(client: &Client, url: Url, kind: FetchKind) -> reqwest::blocking::RequestBuilder {
+    client
+        .get(url)
+        .header("User-Agent", "Candy-Native-Updater/1")
+        .header(
+            "Accept",
+            match kind {
+                FetchKind::Metadata => "application/vnd.github+json",
+                FetchKind::Asset => "application/octet-stream",
+            },
+        )
+}
+fn fetch(url: &str, limit: u64, kind: FetchKind) -> Result<Vec<u8>, String> {
     let url = Url::parse(url).map_err(|_| "Неверный URL обновления")?;
     if !allowed(&url) {
         return Err("Недоверенный адрес обновления".into());
@@ -111,10 +128,7 @@ fn fetch(url: &str, limit: u64) -> Result<Vec<u8>, String> {
         }))
         .build()
         .map_err(|_| "Не удалось создать клиент обновлений")?;
-    let response = client
-        .get(url)
-        .header("User-Agent", "Candy-Native-Updater/1")
-        .header("Accept", "application/octet-stream")
+    let response = request(&client, url, kind)
         .send()
         .map_err(|_| "Не удалось подключиться к GitHub")?;
     if !response.status().is_success() {
@@ -302,22 +316,30 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 pub fn check(data: &Path) -> Result<String, String> {
+    check_with_current(data, env!("CARGO_PKG_VERSION"))
+}
+fn check_with_current(data: &Path, current: &str) -> Result<String, String> {
+    version(current)?;
     safe(data)?;
     let raw = fetch(
         &format!("https://api.github.com/repos/{REPO}/releases/latest"),
         1024 * 1024,
+        FetchKind::Metadata,
     )?;
     let r: Release = serde_json::from_slice(&raw).map_err(|_| "Неверный ответ GitHub")?;
     if r.draft || r.prerelease {
         return Err("Допустим только опубликованный стабильный релиз".into());
     }
     let v = r.tag_name.strip_prefix('v').ok_or("Неверный тег релиза")?;
-    if version(v)? <= version(env!("CARGO_PKG_VERSION"))? {
+    if version(v)? <= version(current)? {
         return Ok("Candy уже обновлена".into());
     }
     // A publisher may move latest back to an older stable release. Only a fully
     // signature/archive/binary-verified local stage is a trusted high-water mark.
-    if keep_prepared(v, staged(data).ok().flatten().as_deref())? {
+    if keep_prepared(
+        v,
+        staged_with_current(data, current).ok().flatten().as_deref(),
+    )? {
         return Ok("Уже подготовлена эта или более новая проверенная версия Candy".into());
     }
     let prefix = format!("AtomicAgent-{v}-windows-x64");
@@ -337,7 +359,7 @@ pub fn check(data: &Path) -> Result<String, String> {
         {
             return Err("Недоверенный ресурс релиза".into());
         }
-        fetch(&a.url, limit)
+        fetch(&a.url, limit, FetchKind::Asset)
     };
     let manifest = asset(&format!("{prefix}.manifest.json"), 65536)?;
     let signature = asset(&format!("{prefix}.manifest.sig"), 2048)?;
@@ -376,13 +398,16 @@ fn keep_prepared(incoming: &str, verified_exe: Option<&Path>) -> Result<bool, St
     Ok(version(prepared)? >= version(incoming)?)
 }
 fn staged(data: &Path) -> Result<Option<PathBuf>, String> {
+    staged_with_current(data, env!("CARGO_PKG_VERSION"))
+}
+fn staged_with_current(data: &Path, current: &str) -> Result<Option<PathBuf>, String> {
     let path = data.join("native-update.json");
     if !path.exists() {
         return Ok(None);
     }
     let pointer: Pointer =
         serde_json::from_slice(&read(&path, 4096)?).map_err(|_| "Неверный указатель обновления")?;
-    if version(&pointer.version)? <= version(env!("CARGO_PKG_VERSION"))? {
+    if version(&pointer.version)? <= version(current)? {
         return Ok(None);
     }
     if pointer.path != format!("versions/{}/Candy.exe", pointer.version)
@@ -461,6 +486,70 @@ pub fn dispatch(data: &Path) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn github_metadata_and_asset_media_are_distinct() {
+        let client = Client::builder().no_proxy().build().unwrap();
+        for (kind, url, accept) in [
+            (
+                FetchKind::Metadata,
+                format!("https://api.github.com/repos/{REPO}/releases/latest"),
+                "application/vnd.github+json",
+            ),
+            (
+                FetchKind::Asset,
+                format!("https://api.github.com/repos/{REPO}/releases/assets/123"),
+                "application/octet-stream",
+            ),
+        ] {
+            let built = request(&client, Url::parse(&url).unwrap(), kind)
+                .build()
+                .unwrap();
+            assert_eq!(built.headers().get("Accept").unwrap(), accept);
+            assert_eq!(
+                built.headers().get("User-Agent").unwrap(),
+                "Candy-Native-Updater/1"
+            );
+            assert!(!built.headers().contains_key("Authorization"));
+        }
+    }
+    #[test]
+    #[ignore = "Explicit trusted GitHub live staging smoke; downloads signed public release, never executes"]
+    fn live_public_release_staging_without_execution() {
+        let data =
+            std::env::temp_dir().join(format!("candy-updater-live-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&data).unwrap();
+        let result = check_with_current(&data, "0.0.0").expect("Live signed public update staging");
+        let pointer: Pointer =
+            serde_json::from_slice(&read(&data.join("native-update.json"), 4096).unwrap()).unwrap();
+        let exe = staged_with_current(&data, "0.0.0")
+            .unwrap()
+            .expect("Verified staged executable");
+        let folder = exe.parent().unwrap();
+        let raw = read(&folder.join("manifest.json"), 65536).unwrap();
+        let signature = read(&folder.join("manifest.sig"), 2048).unwrap();
+        let manifest = trusted(
+            &pointer.version,
+            &format!("AtomicAgent-{}-windows-x64", pointer.version),
+            &raw,
+            &signature,
+        )
+        .unwrap();
+        let archive = read(&folder.join("archive.zip"), MAX_EXE).unwrap();
+        let extracted = candy_from_zip(&archive, &manifest).unwrap();
+        assert_eq!(read(&exe, MAX_EXE).unwrap(), extracted);
+        assert_eq!(pointer.sha256, digest(&extracted));
+        assert_eq!(
+            pointer.path,
+            format!("versions/{}/Candy.exe", pointer.version)
+        );
+        assert!(version(&pointer.version).unwrap() > version("0.0.0").unwrap());
+        println!(
+            "{}",
+            serde_json::json!({"live_staging":true,"version":pointer.version,"archive_bytes":archive.len(),"archive_sha256":digest(&archive),"exe_bytes":extracted.len(),"exe_sha256":pointer.sha256,"signature_verified":true,"executed":false,"message":result})
+        );
+        // Only this test-created RAM temporary directory is removed.
+        fs::remove_dir_all(&data).unwrap();
+    }
     #[test]
     fn stable_versions_no_downgrade() {
         assert!(version("0.3.1").unwrap() > version("0.3.0").unwrap());

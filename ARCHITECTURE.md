@@ -1,39 +1,39 @@
-# Application architecture
+# Архитектура приложения
 
-## Native Rust client
+## Нативный клиент на Rust
 
-The native/ crate is the desktop entry point. egui/eframe draws the complete interface directly in a native window using OpenGL. The client does not embed a web page or launch the user's browser. A blocking HTTP worker performs bounded OpenAI-compatible requests; the UI thread remains responsive. Model/provider and tool gateway are independent configuration values.
+Crate `native/` служит точкой входа настольного приложения. egui/eframe рисует весь интерфейс в нативном окне через OpenGL. Клиент не встраивает веб-страницу и не запускает пользовательский браузер. Отдельный HTTP-поток выполняет ограниченные по размеру OpenAI-совместимые запросы, сохраняя отзывчивость интерфейса. Модель/провайдер и шлюз инструментов настраиваются независимо.
 
-Rust modules handle per-user JSON state, merge import, scoped files, provider transport, optional verified backend startup and signed client updates. The workspace must not overlap application/data directories. File paths reject traversal, links, device names and alternate streams; deletions are recoverable. These path checks are not an OS sandbox against a hostile process concurrently replacing directories. Runtime code still executes only through a separately configured offline sandbox gateway.
+Модули Rust отвечают за пользовательское JSON-состояние, объединение при импорте, работу с файлами в выбранной области, транспорт провайдера, проверяемый запуск необязательного backend и подписанные обновления клиента. Workspace не должен пересекаться с папками приложения и данных. Проверки путей отклоняют выход из области, ссылки, имена устройств и альтернативные потоки; удалённые файлы можно восстановить. Эти проверки не являются песочницей ОС против враждебного процесса, который одновременно подменяет каталоги. Исполняемый код по-прежнему запускается только через отдельно настроенный изолированный шлюз без сетевого доступа.
 
-Optional browser inspection uses an isolated Chromium service with no personal profile or logins. Native Markdown hyperlinks are intercepted and offered in that inspection panel. The existing Python services and language runtimes remain replaceable external components; they have not been rewritten in Rust.
+Необязательная проверка сайтов использует изолированный Chromium без личного профиля и входов. Нативный клиент перехватывает Markdown-ссылки и предлагает открыть их в этой панели. Существующие службы Python и языковые runtimes остаются заменяемыми внешними компонентами; они не переписаны на Rust.
 
-## Optional backend architecture
+## Необязательный серверный компонент
 
-The Windows bootstrap, application releases, user data, project files and model weights have separate lifecycles.
+Средство первоначальной установки Windows, релизы приложения, пользовательские данные, проекты и веса моделей имеют отдельные жизненные циклы.
 
-| Boundary | Implementation |
+| Граница | Реализация |
 | --- | --- |
-| Application files | Immutable versions/<semver> with current.json pointer; portable EXE delegates to the selected release |
-| User settings | Explicit DataDir with settings, protected secrets, generated Compose and update state |
-| Project files | Explicit independent workspace, bounded paths, recovery storage and Docker mounts |
-| Model provider | Verified HTTPS/custom OpenAI base path, server-only credentials, normalized health/model fallback |
-| Managed starter model | Pinned public GGUF and official CPU runtime, cached outside versions, executed only in isolated Docker |
-| Code execution | Optional Docker Python, Node.js, TypeScript, Go and Rust runners; no native host-shell fallback |
-| Website browser | Optional separate sandboxed Chromium and restricted public-origin proxy |
-| Browser preferences | Rules, modes and sessions in browser-local storage; export/import supports migration |
-| Release trust | Pinned public RSA key, detached signed manifest, bounded archive verification, private GitHub Actions signing secret |
+| Файлы приложения | Неизменяемые `versions/<semver>` с указателем `current.json`; переносимый EXE передаёт запуск выбранной версии |
+| Настройки пользователя | Явный `DataDir` с настройками, защищёнными секретами, созданным Compose и состоянием обновлений |
+| Файлы проектов | Явный независимый workspace, ограниченные пути, хранилище восстановления и Docker mounts |
+| Провайдер модели | Проверяемый HTTPS, настраиваемый базовый OpenAI-путь, серверные учётные данные, проверка доступности с резервным запросом списка моделей |
+| Управляемая стартовая модель | Закреплённые публичный GGUF и официальный CPU runtime; кеш вне версий; запуск только в изолированном Docker |
+| Исполнение кода | Необязательные Docker-раннеры Python, Node.js, TypeScript, Go и Rust; нет резервного исполнения через оболочку хоста |
+| Браузер сайтов | Необязательный отдельный Chromium в песочнице и ограниченный прокси публичных сайтов |
+| Настройки веб-интерфейса | Правила, режимы и сессии в локальном хранилище браузера; перенос через экспорт/импорт |
+| Доверие к релизу | Закреплённый открытый RSA-ключ, отдельная подпись manifest, ограниченная проверка архива и закрытый секрет подписи GitHub Actions |
 
-Quickstart discovers only known local model endpoints, chooses an available UI port and prepares per-user defaults. Missing components are fetched from explicit pinned catalogs or official vendor tools. Installing Docker can require a vendor licence prompt, UAC, virtualization and a reboot; these cannot be silently bypassed. Project files and credentials are never bundled in source or releases.
+Быстрый старт ищет только известные локальные адреса моделей, выбирает свободный порт интерфейса и подготавливает пользовательские настройки. Недостающие компоненты загружаются из явных закреплённых каталогов или официальными средствами поставщиков. Установка Docker может потребовать принятия лицензии, UAC, виртуализации и перезагрузки; эти шаги нельзя незаметно обойти. Проекты и учётные данные не входят в исходники и релизы.
 
-The UI receives only the nonsensitive projection from /client-config. The displayed project root does not authorize file access: the filesystem service bind mount defines the actual scope. Changing the model ID does not guarantee tool-call compatibility. The small CPU fallback is intentionally modest; source review and protocol tests do not certify every model's reasoning or behaviour.
+Интерфейс получает только несекретные поля из `/client-config`. Отображаемая папка проектов сама по себе не даёт доступ к файлам: фактическую область задаёт bind mount файловой службы. Смена ID модели не гарантирует совместимость вызовов инструментов. Небольшая резервная CPU-модель имеет ограниченные возможности; обзор исходников и протокольные тесты не подтверждают качество рассуждений и поведения любой модели.
 
-The deployment generator builds optional tools, enforces resource limits, creates target secrets with user-only ACLs and binds provider credentials to their configured URL. Reconfiguration is explicit through the advanced launcher controls. A different executor can be implemented against the same bounded task/status/cancellation contract, but a Docker-free executor is not included in this release.
+Генератор развёртывания собирает необязательные инструменты, задаёт ограничения ресурсов, создаёт секреты с ACL только для пользователя и привязывает учётные данные провайдера к настроенному URL. Перенастройка выполняется явно через расширенные элементы управления средством запуска. Другой исполнитель может использовать тот же ограниченный контракт заданий, статуса и отмены, но в этом релизе нет исполнителя без Docker.
 
-Updates build the verified candidate while the old version runs. An exclusive idle lease blocks new requests before stopping old services. The candidate starts locked until readiness, pointer/state commit and activation. A private hashed acknowledgement lets later restarts distinguish an activated candidate from an interrupted update. Projects and settings remain outside replaceable files. Rollback checks the previous release against its recorded manifest baseline before executing it.
+Обновление собирает проверенную новую версию, пока прежняя работает. Исключительная блокировка простоя запрещает новые запросы перед остановкой старых служб. Новая версия стартует заблокированной до проверки готовности, фиксации указателя/состояния и активации. Закрытое подтверждение с хешем позволяет последующим перезапускам отличить активированную версию от прерванного обновления. Проекты и настройки находятся вне заменяемых файлов. Перед исполнением при откате предыдущая версия проверяется по сохранённому исходному manifest.
 
-See README.md for checks, UPDATES.md for trust/update operations, src/PROVIDERS.md for the model contract and PRIVACY.md for export boundaries. Full cold installation on a matrix of clean Windows VMs/physical GPUs, Windows Authenticode signing, comprehensive dependency SBOM review and an application licence decision remain distinct validation/governance work.
+См. [проверки и запуск](README.md), [доверие и обновления](UPDATES.md), [контракт модели](src/PROVIDERS.md) и [границы экспорта](PRIVACY.md). Полная установка с нуля на наборе чистых Windows VM/физических GPU, подпись Windows Authenticode, комплексный анализ SBOM зависимостей и выбор лицензии приложения остаются отдельными задачами проверки и управления проектом.
 
-## Response formatting
+## Форматирование ответов
 
-The text-only DOM renderer supports headings, bold/italic/strikethrough, lists, task lists, block quotes, tables, links and fenced code with copying. Raw HTML is inert. Optional details can use ::: spoiler Title followed by text and a closing ::: line, or ||inline spoiler||. This is a bounded Markdown subset, not a complete CommonMark or syntax-highlighting engine.
+Текстовый DOM-renderer совместимого веб-интерфейса поддерживает заголовки, жирный/курсив/зачёркивание, списки, списки задач, цитаты, таблицы, ссылки и блоки кода с копированием. Raw HTML не исполняется. Необязательные детали можно оформить строкой `::: spoiler Title`, затем текстом и закрывающей строкой `:::`, либо как `||inline spoiler||`. Это ограниченное подмножество Markdown, а не полный движок CommonMark или подсветки синтаксиса.

@@ -12,7 +12,6 @@ use std::{
 };
 
 enum Reply {
-    Models(Result<Vec<String>, String>),
     Chat(String, Result<String, String>),
     Tool(Result<Value, String>),
 }
@@ -20,6 +19,7 @@ enum Reply {
 enum Panel {
     None,
     Settings,
+    Welcome,
     Rules,
     Sessions,
     Files,
@@ -35,6 +35,14 @@ pub struct CandyApp {
     notice: String,
     status: String,
     models: Vec<String>,
+    catalog_rx: Option<mpsc::Receiver<(u64, Config, Result<Vec<String>, String>)>>,
+    catalog_generation: u64,
+    catalog_source: Option<Config>,
+    gateway_rx: Option<mpsc::Receiver<(String, Result<(bool, bool), String>)>>,
+    gateway_browser: bool,
+    gateway_runner: bool,
+    gateway_status: String,
+    welcome_connect: bool,
     projects: Vec<String>,
     panel: Panel,
     cache: CommonMarkCache,
@@ -71,7 +79,7 @@ impl CandyApp {
     pub fn new(cc: &eframe::CreationContext<'_>, data: PathBuf, initial: State) -> Self {
         Self::create(&cc.egui_ctx, data, initial, true)
     }
-    fn create(ctx: &egui::Context, data: PathBuf, initial: State, connect: bool) -> Self {
+    fn create(ctx: &egui::Context, data: PathBuf, mut initial: State, connect: bool) -> Self {
         configure_theme(ctx);
         if let Ok(win) = std::env::var("WINDIR") {
             if let Ok(bytes) = std::fs::read(PathBuf::from(win).join("Fonts/segoeui.ttf")) {
@@ -87,6 +95,15 @@ impl CandyApp {
                 ctx.set_fonts(fonts);
             }
         }
+        if Self::model_configured(&initial.config) {
+            initial.config.setup_complete = true;
+        }
+        let welcome = !initial.config.setup_complete;
+        let initial_status = if Self::model_configured(&initial.config) {
+            "Проверка модели".into()
+        } else {
+            "Только файлы · модель не подключена".into()
+        };
         let projects = workspace::projects(&initial.config.workspace).unwrap_or_default();
         let settings = initial.config.clone();
         let mut app = Self {
@@ -95,10 +112,18 @@ impl CandyApp {
             draft: String::new(),
             search: String::new(),
             notice: String::new(),
-            status: "Проверка модели".into(),
+            status: initial_status,
             models: vec![],
+            catalog_rx: None,
+            catalog_generation: 0,
+            catalog_source: None,
+            gateway_rx: None,
+            gateway_browser: false,
+            gateway_runner: false,
+            gateway_status: "Подключите локальный шлюз в настройках".into(),
+            welcome_connect: false,
             projects,
-            panel: Panel::None,
+            panel: if welcome { Panel::Welcome } else { Panel::None },
             cache: CommonMarkCache::default(),
             rx: None,
             logs_rx: None,
@@ -133,7 +158,10 @@ impl CandyApp {
         app.last_update = std::time::Instant::now() - std::time::Duration::from_secs(21600);
         app.update_status = "Проверка обновлений при запуске".into();
         if connect {
-            app.refresh_models();
+            if !app.settings.provider.trim().is_empty() {
+                app.refresh_models();
+            }
+            app.refresh_gateway();
         }
         app
     }
@@ -148,18 +176,127 @@ impl CandyApp {
     fn project(&self) -> Option<String> {
         self.active().and_then(|c| c.project.clone())
     }
+    fn model_configured(c: &Config) -> bool {
+        !c.model.is_empty()
+            && c.model.len() <= 128
+            && c.model.as_bytes()[0].is_ascii_alphanumeric()
+            && c.model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
+            && !c.provider.chars().any(char::is_control)
+            && reqwest::Url::parse(&c.provider).is_ok_and(|u| {
+                matches!(u.scheme(), "http" | "https")
+                    && u.host_str().is_some()
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.query().is_none()
+                    && u.fragment().is_none()
+            })
+    }
+    fn same_catalog(a: &Config, b: &Config) -> bool {
+        a.provider == b.provider && a.api_key_file == b.api_key_file
+    }
     fn refresh_models(&mut self) {
+        self.catalog_generation = self.catalog_generation.wrapping_add(1);
+        let generation = self.catalog_generation;
+        let c = self.settings.clone();
+        self.models.clear();
+        self.catalog_source = None;
+        if c.provider.trim().is_empty() {
+            self.catalog_rx = None;
+            self.notice = "Укажите адрес готового OpenAI-совместимого сервера".into();
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.catalog_rx = Some(rx);
+        self.status = "Проверка сервера модели (до 8 секунд)".into();
+        thread::spawn(move || {
+            let result = api::models(&c);
+            let _ = tx.send((generation, c, result));
+        });
+    }
+    fn accept_catalog(&mut self, generation: u64, c: Config, result: Result<Vec<String>, String>) {
+        if generation != self.catalog_generation || !Self::same_catalog(&c, &self.settings) {
+            return;
+        }
+        match result {
+            Ok(models) => {
+                self.catalog_source = Some(c);
+                self.models = models;
+                if !self.models.contains(&self.settings.model) {
+                    self.settings.model = self.models.first().cloned().unwrap_or_default();
+                }
+                self.status = if self.models.is_empty() {
+                    "Сервер не вернул модели".into()
+                } else {
+                    "Список моделей получен".into()
+                };
+            }
+            Err(e) => {
+                self.status = "Сервер модели недоступен".into();
+                self.notice = e;
+            }
+        }
+    }
+    fn catalog_matches(&self, c: &Config) -> bool {
+        self.catalog_source
+            .as_ref()
+            .is_some_and(|source| Self::same_catalog(source, c))
+    }
+    fn refresh_gateway(&mut self) {
+        self.gateway_browser = false;
+        self.gateway_runner = false;
+        let cfg = self.state.config.clone();
+        if cfg.gateway.trim().is_empty() {
+            self.gateway_rx = None;
+            self.gateway_status = "Подключите локальный шлюз в настройках".into();
+            return;
+        }
+        self.gateway_status = "Проверка возможностей локального шлюза".into();
+        let (tx, rx) = mpsc::channel();
+        self.gateway_rx = Some(rx);
+        thread::spawn(move || {
+            let result = api::gateway_capabilities(&cfg);
+            let _ = tx.send((cfg.gateway, result));
+        });
+    }
+    fn persist_config(&mut self, config: Config) -> bool {
+        let mut next = self.state.clone();
+        next.config = config;
+        match state::save(&self.data, &next) {
+            Ok(()) => {
+                self.state = next;
+                self.settings = self.state.config.clone();
+                true
+            }
+            Err(e) => {
+                self.notice = e;
+                false
+            }
+        }
+    }
+    fn choose_files_only(&mut self) {
+        let mut config = self.state.config.clone();
+        config.setup_complete = true;
+        if self.persist_config(config) {
+            self.panel = Panel::None;
+            self.status = "Только файлы · модель не подключена".into();
+            self.notice =
+                "Файлы и сессии доступны. Сервер модели можно подключить позже в настройках".into();
+        }
+    }
+    fn submit(&mut self) {
         if self.rx.is_some() {
             return;
         }
-        let c = self.state.config.clone();
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        thread::spawn(move || {
-            let _ = tx.send(Reply::Models(api::models(&c)));
-        });
-    }
-    fn submit(&mut self) {
+        if !Self::model_configured(&self.state.config) {
+            self.settings = self.state.config.clone();
+            self.welcome_connect = true;
+            self.panel = Panel::Welcome;
+            self.notice =
+                "Подключите готовый сервер модели. Ваш текст сохранён в поле ввода".into();
+            return;
+        }
         if self.rx.is_some() || self.draft.trim().is_empty() {
             return;
         }
@@ -205,6 +342,30 @@ impl CandyApp {
         });
     }
     fn poll(&mut self, ctx: &egui::Context) {
+        if let Some((generation, c, result)) =
+            self.catalog_rx.as_ref().and_then(|r| r.try_recv().ok())
+        {
+            self.catalog_rx = None;
+            self.accept_catalog(generation, c, result);
+        }
+        if let Some((url, result)) = self.gateway_rx.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.gateway_rx = None;
+            if url == self.state.config.gateway {
+                match result {
+                    Ok((browser, runner)) => {
+                        self.gateway_browser = browser;
+                        self.gateway_runner = runner;
+                        self.gateway_status =
+                            "Возможности шлюза проверены; службы проверяются при обращении".into();
+                    }
+                    Err(e) => self.gateway_status = e,
+                }
+            }
+        }
+        if self.catalog_rx.is_some() || self.gateway_rx.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+
         if let Some(rx) = &self.logs_rx {
             while let Ok(log) = rx.try_recv() {
                 self.logs.push(log);
@@ -218,27 +379,6 @@ impl CandyApp {
             self.rx = None;
             self.logs_rx = None;
             match reply {
-                Reply::Models(result) => match result {
-                    Ok(models) => {
-                        self.models = models;
-                        if !self.models.contains(&self.state.config.model) {
-                            if let Some(id) = self.models.first() {
-                                self.state.config.model = id.clone();
-                            }
-                        }
-                        self.status = if self.models.is_empty() {
-                            "Нет доступной модели".into()
-                        } else {
-                            "Подключено".into()
-                        };
-                        self.settings = self.state.config.clone();
-                        self.save();
-                    }
-                    Err(e) => {
-                        self.status = "Нет соединения".into();
-                        self.notice = e;
-                    }
-                },
                 Reply::Chat(id, result) => {
                     match result {
                         Ok(text) => {
@@ -257,6 +397,9 @@ impl CandyApp {
                 }
                 Reply::Tool(result) => match result {
                     Ok(value) => {
+                        if value.get("message").is_some() {
+                            self.refresh_gateway();
+                        }
                         if let Some(ticket) = value.get("ticket").and_then(Value::as_str) {
                             self.browser_ticket = Some(ticket.into());
                             self.browser_preview = value
@@ -317,6 +460,13 @@ impl CandyApp {
         }
     }
     fn gateway(&mut self, action: &str, payload: Value) {
+        if (action == "browser" && !self.gateway_browser)
+            || (action == "run" && !self.gateway_runner)
+        {
+            self.tool_output = self.gateway_status.clone();
+            return;
+        }
+
         if self.rx.is_some() {
             return;
         }
@@ -621,8 +771,8 @@ impl CandyApp {
         egui::TopBottomPanel::bottom("composer").frame(egui::Frame::new().fill(Color32::from_rgb(25,25,25)).inner_margin(egui::Margin{left:28,right:28,top:8,bottom:16})).show(ctx,|ui|{ui.set_max_width(ui.available_width().min(920.0));if !self.notice.is_empty(){ui.label(RichText::new(&self.notice).color(Color32::from_rgb(211,173,124)));}if self.rx.is_some(){ui.horizontal(|ui|{ui.spinner();ui.label(self.logs.last().map(String::as_str).unwrap_or("Candy работает"));});}let send_shortcut=ui.input(|i|i.key_pressed(egui::Key::Enter)&&!i.modifiers.shift);let response=ui.add(egui::TextEdit::multiline(&mut self.draft).char_limit(262144).hint_text("Поручите задачу Candy").desired_rows(3).desired_width(f32::INFINITY));ui.horizontal(|ui|{
   egui::ComboBox::from_id_salt("mode").selected_text(match self.state.prefs.mode.as_str(){"manual"=>"Изменения вручную","read-only"=>"Только чтение",_=>"Авто · файлы и тесты"}).show_ui(ui,|ui|{if self.rx.is_some(){ui.disable();}for(id,label)in[("auto","Авто · файлы и тесты"),("manual","Изменения вручную"),("read-only","Только чтение")]{if ui.selectable_value(&mut self.state.prefs.mode,id.into(),label).changed(){self.save();}}});
   if ui.button("Правила").clicked(){self.panel=Panel::Rules;}
-  egui::ComboBox::from_id_salt("model").width(190.0).selected_text(if self.state.config.model.is_empty(){"Выберите модель"}else{&self.state.config.model}).show_ui(ui,|ui|{if self.rx.is_some(){ui.disable();}for id in self.models.clone(){if ui.selectable_value(&mut self.state.config.model,id.clone(),id).changed(){self.save();}}});
-  if self.rx.is_some(){if ui.button("Остановить после шага").clicked(){self.cancel.store(true,Ordering::Relaxed);}}else if ui.button("Отправить").clicked(){self.submit();}
+  egui::ComboBox::from_id_salt("model").width(190.0).selected_text(if self.state.config.model.is_empty(){"Выберите модель"}else{&self.state.config.model}).show_ui(ui,|ui|{if self.rx.is_some(){ui.disable();}for id in if self.catalog_matches(&self.state.config){self.models.clone()}else{vec![]} {if ui.selectable_value(&mut self.state.config.model,id.clone(),id).changed(){self.save();}}});
+  if self.rx.is_some(){if ui.button("Остановить после шага").clicked(){self.cancel.store(true,Ordering::Relaxed);}}else if ui.button(if Self::model_configured(&self.state.config){"Отправить"}else{"Подключить модель"}).clicked(){self.submit();}
  });if response.has_focus()&&send_shortcut{self.submit();}ui.label(RichText::new("Enter - отправить · Shift+Enter - новая строка · Код запускается только в изоляции").size(10.0).weak());});
     }
     fn central(&mut self, ctx: &egui::Context) {
@@ -644,10 +794,18 @@ impl CandyApp {
                     )
                     .on_hover_text(title);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Браузер сайта").clicked() {
+                        if ui
+                            .add_enabled(self.gateway_browser, egui::Button::new("Браузер сайта"))
+                            .on_disabled_hover_text("Подключите локальный шлюз в настройках")
+                            .clicked()
+                        {
                             self.panel = Panel::Browser;
                         }
-                        if ui.button("Запуск кода").clicked() {
+                        if ui
+                            .add_enabled(self.gateway_runner, egui::Button::new("Запуск кода"))
+                            .on_disabled_hover_text("Подключите локальный шлюз в настройках")
+                            .clicked()
+                        {
                             self.panel = Panel::Run;
                         }
                         if ui.button("Файлы").clicked() {
@@ -697,6 +855,32 @@ impl CandyApp {
     fn windows(&mut self, ctx: &egui::Context) {
         let mut open = self.panel != Panel::None;
         match self.panel {
+            Panel::Welcome => {
+                egui::Window::new("Добро пожаловать в Candy").default_width(620.0).vscroll(true).max_height(600.0).show(ctx,|ui|{
+                    ui.heading("Выберите, с чего начать");
+                    ui.label("Candy - нативный клиент. Для ответов нужен готовый OpenAI-совместимый сервер модели. Модели, Docker и Chromium автоматически не устанавливаются.");
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.button("Подключить сервер модели").clicked(){self.welcome_connect=true;}
+                        if ui.button("Только файлы").clicked(){self.choose_files_only();}
+                    });
+                    ui.label("Без модели доступны ручные операции с файлами, чаты, правила и сохранённые сессии.");
+                    if self.welcome_connect{
+                        ui.separator();ui.label("Адрес готового сервера (например, HTTPS URL провайдера с /v1)");
+                        ui.add(egui::TextEdit::singleline(&mut self.settings.provider).char_limit(4096).desired_width(f32::INFINITY));
+                        ui.label("Файл API-ключа, если сервер требует авторизацию. Укажите путь к защищённому файлу; сам ключ сюда не вводите.");
+                        ui.add(egui::TextEdit::singleline(&mut self.settings.api_key_file).char_limit(4096).desired_width(f32::INFINITY));
+                        if ui.button("Проверить сервер и получить модели").clicked(){self.refresh_models();}
+                        if self.catalog_rx.is_some(){ui.spinner();ui.label("Проверка до 8 секунд. Настройки остаются доступны.");}
+                        ui.label(&self.status);
+                        egui::ComboBox::from_id_salt("welcome-model").selected_text(if self.settings.model.is_empty(){"Выберите модель"}else{&self.settings.model}).show_ui(ui,|ui|{for model in if self.catalog_matches(&self.settings){self.models.clone()}else{vec![]} {ui.selectable_value(&mut self.settings.model,model.clone(),model);}});
+                        ui.label("Корневая папка проектов");ui.add(egui::TextEdit::singleline(&mut self.settings.workspace).char_limit(2048).desired_width(f32::INFINITY));
+                        if ui.add_enabled(Self::model_configured(&self.settings)&&self.catalog_matches(&self.settings)&&self.models.contains(&self.settings.model),egui::Button::new("Сохранить и продолжить")).clicked(){
+                            match crate::boundary::validate(&self.settings.workspace,&self.data){Ok(())=>{let mut config=self.settings.clone();config.setup_complete=true;if self.persist_config(config){self.panel=Panel::None;self.notice="Сервер модели подключён. Необязательные инструменты настраиваются отдельно".into();self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.refresh_gateway();}},Err(e)=>self.notice=e}
+                        }
+                    }
+                    if !self.notice.is_empty(){ui.label(&self.notice);}
+                });
+            }
             Panel::Settings => {
                 egui::Window::new("Настройки Candy")
                     .open(&mut open)
@@ -711,12 +895,35 @@ impl CandyApp {
                         ui.text_edit_singleline(&mut self.settings.provider);
                         ui.label("Модель");
                         ui.text_edit_singleline(&mut self.settings.model);
+                        egui::ComboBox::from_id_salt("settings-model")
+                            .selected_text("Модели проверенного сервера")
+                            .show_ui(ui, |ui| {
+                                for model in if self.catalog_matches(&self.settings) {
+                                    self.models.clone()
+                                } else {
+                                    vec![]
+                                } {
+                                    ui.selectable_value(
+                                        &mut self.settings.model,
+                                        model.clone(),
+                                        model,
+                                    );
+                                }
+                            });
                         ui.label("Корневая папка проектов");
                         ui.text_edit_singleline(&mut self.settings.workspace);
                         ui.label(
                             "Изолированные инструменты (локальный шлюз, необязательно для чата)",
                         );
                         ui.text_edit_singleline(&mut self.settings.gateway);
+                        ui.label(&self.gateway_status);
+                        if ui.button("Проверить локальный шлюз").clicked() {
+                            if self.settings.gateway != self.state.config.gateway {
+                                self.gateway_status = "Сначала сохраните новый адрес шлюза".into();
+                            } else {
+                                self.refresh_gateway();
+                            }
+                        }
                         ui.label(
                             "Файл API-ключа (необязательно; сам ключ не сохраняется в истории)",
                         );
@@ -771,13 +978,16 @@ impl CandyApp {
                                     &self.data,
                                 ) {
                                     Ok(()) => {
-                                        self.state.config = self.settings.clone();
-                                        self.notice = "Настройки сохранены".into();
-                                        self.save();
-                                        self.projects =
-                                            workspace::projects(&self.state.config.workspace)
-                                                .unwrap_or_default();
-                                        self.refresh_models();
+                                        let mut config = self.settings.clone();
+                                        config.setup_complete = true;
+                                        if self.persist_config(config) {
+                                            self.notice = "Настройки сохранены".into();
+                                            self.projects =
+                                                workspace::projects(&self.state.config.workspace)
+                                                    .unwrap_or_default();
+                                            self.refresh_models();
+                                            self.refresh_gateway();
+                                        }
                                     }
                                     Err(e) => self.notice = e,
                                 }
@@ -806,7 +1016,9 @@ impl CandyApp {
                                 .desired_width(f32::INFINITY),
                         );
                         ui.horizontal(|ui| {
-                            ui.text_edit_singleline(&mut self.profile_name);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.profile_name).char_limit(80),
+                            );
                             if ui.button("Сохранить свой режим").clicked() {
                                 if self.profile_name.trim().is_empty() {
                                     self.notice = "Введите название режима".into();
@@ -921,10 +1133,10 @@ impl CandyApp {
                 egui::Window::new("Файлы проекта").open(&mut open).default_width(760.0).vscroll(true).max_height(620.0).show(ctx,|ui|{if self.rx.is_some(){ui.disable();}ui.label(&self.state.config.workspace);ui.horizontal(|ui|{ui.add(egui::TextEdit::singleline(&mut self.file_path).desired_width(520.0));if ui.button("Показать").clicked(){self.read_files();}});ui.horizontal(|ui|{ui.add(egui::TextEdit::singleline(&mut self.new_project).hint_text("Название новой папки"));if ui.button("Создать папку проекта").clicked(){let name=self.new_project.trim().to_owned();if name.is_empty()||name.contains(['/', '\\']){self.file_note="Введите одно название папки".into();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"mkdir","path":name})){Ok(_)=>{self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.select_project(&name);self.file_path=name;self.read_files();},Err(e)=>self.file_note=e}}}});egui::ScrollArea::vertical().id_salt("file-list").max_height(190.0).show(ui,|ui|{for e in self.file_entries.clone(){let name=e["name"].as_str().unwrap_or("");let kind=e["kind"].as_str().unwrap_or("");if ui.button(format!("{}  {}",if kind=="directory"{"Папка"}else{"Файл"},name)).clicked(){let p=if self.file_path=="."{name.into()}else{format!("{}/{}",self.file_path,name)};if kind=="directory"{self.file_path=p;self.read_files();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"read","path":p})){Ok(v)=>{self.file_path=p;self.file_content=v["content"].as_str().unwrap_or("").into();self.file_entries.clear();},Err(e)=>self.file_note=e}}}}});ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(12).desired_width(f32::INFINITY));ui.horizontal(|ui|{if ui.button("Записать файл").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"write","path":self.file_path,"content":self.file_content})){Ok(_)=>self.file_note="Файл записан".into(),Err(e)=>self.file_note=e}}if ui.button("Переместить в корзину файлов").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"delete","path":self.file_path})){Ok(_)=>{self.file_note="Перемещено в корзину файлов".into();self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();},Err(e)=>self.file_note=e}}});ui.label(&self.file_note);});
             }
             Panel::Browser => {
-                egui::Window::new("Изолированный браузер сайта").open(&mut open).default_width(850.0).vscroll(true).max_height(620.0).show(ctx,|ui|{ui.label("Собственный Chromium без профиля и входов пользовательского браузера.");ui.horizontal(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_url).desired_width(600.0));if ui.add_enabled(self.rx.is_none(),egui::Button::new("Открыть сайт")).clicked(){self.browser_ticket=None;self.browser_image=None;self.gateway("browser",json!({"action":"open","url":self.browser_url}));}});ui.horizontal_wrapped(|ui|{for(label,action)in[("Текст страницы","snapshot"),("HTML / DOM","html"),("Консоль","console"),("Сеть","network"),("Показатели","performance"),("Скриншот","screenshot")]{if ui.add_enabled(self.rx.is_none(),egui::Button::new(label)).clicked(){self.gateway("browser",json!({"action":action}));}}});ui.collapsing("Ручное действие на странице",|ui|{ui.label("Действия могут менять данные сайта. Проверьте код или селектор перед применением.");ui.horizontal(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_selector).hint_text("CSS-селектор кнопки").char_limit(500).desired_width(520.0));if ui.add_enabled(self.rx.is_none(),egui::Button::new("Подготовить клик")).clicked(){self.gateway("browser",json!({"action":"propose_click","selector":self.browser_selector}));}});ui.add(egui::TextEdit::multiline(&mut self.browser_script).hint_text("JavaScript для текущей страницы").font(egui::TextStyle::Monospace).char_limit(8000).desired_rows(3).desired_width(f32::INFINITY));if ui.add_enabled(self.rx.is_none(),egui::Button::new("Подготовить JavaScript")).clicked(){self.gateway("browser",json!({"action":"propose_js","script":self.browser_script}));}if let Some(ticket)=self.browser_ticket.clone(){ui.separator();ui.label("Подготовленное действие:");ui.code(&self.browser_preview);ui.horizontal(|ui|{if ui.add_enabled(self.rx.is_none(),egui::Button::new("Применить это действие")).clicked(){self.gateway("browser",json!({"action":"apply","ticket":ticket}));}if ui.add_enabled(self.rx.is_none(),egui::Button::new("Отклонить")).clicked(){self.gateway("browser",json!({"action":"discard","ticket":ticket}));}});}});egui::ScrollArea::vertical().id_salt("browser-output").max_height(480.0).show(ui,|ui|{if let Some(image)=&self.browser_image{ui.add(egui::Image::new(image).fit_to_exact_size(egui::vec2(750.0,468.0)));}ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
+                egui::Window::new("Изолированный браузер сайта").open(&mut open).default_width(850.0).vscroll(true).max_height(620.0).show(ctx,|ui|{ui.label("Собственный Chromium без профиля и входов пользовательского браузера.");ui.label(&self.gateway_status);ui.horizontal(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_url).desired_width(600.0));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Открыть сайт")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.browser_ticket=None;self.browser_image=None;self.gateway("browser",json!({"action":"open","url":self.browser_url}));}});ui.horizontal_wrapped(|ui|{for(label,action)in[("Текст страницы","snapshot"),("HTML / DOM","html"),("Консоль","console"),("Сеть","network"),("Показатели","performance"),("Скриншот","screenshot")]{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new(label)).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":action}));}}});ui.collapsing("Ручное действие на странице",|ui|{ui.label("Действия могут менять данные сайта. Проверьте код или селектор перед применением.");ui.horizontal(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_selector).hint_text("CSS-селектор кнопки").char_limit(500).desired_width(520.0));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить клик")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_click","selector":self.browser_selector}));}});ui.add(egui::TextEdit::multiline(&mut self.browser_script).hint_text("JavaScript для текущей страницы").font(egui::TextStyle::Monospace).char_limit(8000).desired_rows(3).desired_width(f32::INFINITY));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить JavaScript")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_js","script":self.browser_script}));}if let Some(ticket)=self.browser_ticket.clone(){ui.separator();ui.label("Подготовленное действие:");ui.code(&self.browser_preview);ui.horizontal(|ui|{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Применить это действие")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"apply","ticket":ticket}));}if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Отклонить")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"discard","ticket":ticket}));}});}});egui::ScrollArea::vertical().id_salt("browser-output").max_height(480.0).show(ui,|ui|{if let Some(image)=&self.browser_image{ui.add(egui::Image::new(image).fit_to_exact_size(egui::vec2(750.0,468.0)));}ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
             }
             Panel::Run => {
-                egui::Window::new("Запуск и проверка проекта").open(&mut open).default_width(760.0).vscroll(true).max_height(620.0).show(ctx,|ui|{ui.label(format!("Проект: {}",self.project().unwrap_or_else(||"сначала выберите проект".into())));ui.label("Код исполняется в изолированной копии через локальный шлюз инструментов.");ui.horizontal(|ui|{egui::ComboBox::from_id_salt("runtime").selected_text(&self.run_runtime).show_ui(ui,|ui|{for x in["python","node","typescript","go","rust"]{ui.selectable_value(&mut self.run_runtime,x.into(),x);}});egui::ComboBox::from_id_salt("run-task").selected_text(&self.run_task).show_ui(ui,|ui|{for x in["check","test","script"]{ui.selectable_value(&mut self.run_task,x.into(),x);}});ui.text_edit_singleline(&mut self.run_entry);});if ui.add_enabled(self.rx.is_none()&&self.project().is_some(),egui::Button::new("Запустить проверку")).clicked(){self.gateway("run",json!({"runtime":self.run_runtime,"task":self.run_task,"project":self.project(),"entry":self.run_entry,"args":[]}));}egui::ScrollArea::vertical().max_height(400.0).show(ui,|ui|{ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
+                egui::Window::new("Запуск и проверка проекта").open(&mut open).default_width(760.0).vscroll(true).max_height(620.0).show(ctx,|ui|{ui.label(format!("Проект: {}",self.project().unwrap_or_else(||"сначала выберите проект".into())));ui.label("Код исполняется в изолированной копии через локальный шлюз инструментов.");ui.label(&self.gateway_status);ui.horizontal(|ui|{egui::ComboBox::from_id_salt("runtime").selected_text(&self.run_runtime).show_ui(ui,|ui|{for x in["python","node","typescript","go","rust"]{ui.selectable_value(&mut self.run_runtime,x.into(),x);}});egui::ComboBox::from_id_salt("run-task").selected_text(&self.run_task).show_ui(ui,|ui|{for x in["check","test","script"]{ui.selectable_value(&mut self.run_task,x.into(),x);}});ui.text_edit_singleline(&mut self.run_entry);});if ui.add_enabled(self.rx.is_none()&&self.gateway_runner&&self.project().is_some(),egui::Button::new("Запустить проверку")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("run",json!({"runtime":self.run_runtime,"task":self.run_task,"project":self.project(),"entry":self.run_entry,"args":[]}));}egui::ScrollArea::vertical().max_height(400.0).show(ui,|ui|{ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
             }
             Panel::About => {
                 egui::Window::new("Candy от MintCandy").open(&mut open).default_width(500.0).show(ctx,|ui|{ui.heading("Candy");ui.label(format!("Нативное приложение на Rust · v{}",env!("CARGO_PKG_VERSION")));ui.label("Интерфейс работает в своём окне, без HTML, WebView и профиля пользовательского браузера.");ui.label("Экосистема MintCandy");ui.horizontal(|ui|{for domain in["https://mintcandy.pro","https://mintcandy.ru"]{if ui.button(domain).clicked(){self.browser_url=domain.into();self.panel=Panel::Browser;}}});ui.label("Модель, папка проектов и шлюз инструментов меняются в настройках. Чаты, правила и сессии сохраняются отдельно от файлов приложения.");});
@@ -1063,6 +1275,150 @@ impl eframe::App for CandyApp {
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save();
+    }
+}
+
+#[cfg(test)]
+mod first_run_tests {
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let p = std::env::temp_dir().join(format!("candy-first-run-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&p).unwrap();
+            Self(p)
+        }
+        fn app(&self) -> CandyApp {
+            let mut s = State::default();
+            s.config.auto_updates = false;
+            CandyApp::create(
+                &egui::Context::default(),
+                self.0.join("native-data"),
+                s,
+                false,
+            )
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            if self.0.parent() == Some(std::env::temp_dir().as_path())
+                && self
+                    .0
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("candy-first-run-")
+            {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+    #[test]
+    fn empty_install_preserves_draft_without_a_failed_chat_request() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        assert!(app.panel == Panel::Welcome);
+        assert!(app.state.config.provider.is_empty());
+        assert!(app.state.config.gateway.is_empty());
+        assert!(app.catalog_rx.is_none());
+        assert!(app.rx.is_none());
+        app.draft = "сохрани этот текст".into();
+        app.submit();
+        assert_eq!(app.draft, "сохрани этот текст");
+        assert!(app.state.chats.is_empty());
+        assert!(!app.data.join("state.json").exists());
+        assert!(app.welcome_connect);
+    }
+    #[test]
+    fn files_only_is_persistent_and_does_not_invent_a_provider() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        app.choose_files_only();
+        assert!(app.panel == Panel::None);
+        let restored = state::load(&app.data).unwrap();
+        assert!(restored.config.setup_complete);
+        assert!(restored.config.provider.is_empty() && restored.config.model.is_empty());
+        let again = CandyApp::create(&egui::Context::default(), app.data.clone(), restored, false);
+        assert!(again.panel == Panel::None);
+        assert!(!again.gateway_browser && !again.gateway_runner);
+    }
+    #[test]
+    fn existing_provider_choices_skip_setup_without_migration_loss() {
+        let f = Fixture::new();
+        let mut s = State::default();
+        s.config=serde_json::from_value(json!({"provider":"https://example.invalid/v1","model":"existing-model","gateway":"","temperature":0.4})).unwrap();
+        s.prefs.rules = "existing rules".into();
+        let app = CandyApp::create(&egui::Context::default(), f.0.join("data"), s, false);
+        assert!(app.panel == Panel::None);
+        assert!(app.state.config.setup_complete);
+        assert_eq!(app.state.config.model, "existing-model");
+        assert_eq!(app.state.prefs.rules, "existing rules");
+        assert_eq!(app.state.config.temperature, 0.4);
+    }
+    #[test]
+    fn late_catalog_cannot_change_another_provider_or_lock_settings() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        let mut old = Config::default();
+        old.provider = "https://old.invalid/v1".into();
+        app.settings.provider = "https://new.invalid/v1".into();
+        app.catalog_generation = 2;
+        app.accept_catalog(2, old, Ok(vec!["old-model".into()]));
+        assert!(app.models.is_empty());
+        let new = app.settings.clone();
+        app.accept_catalog(1, new.clone(), Ok(vec!["old-generation".into()]));
+        assert!(app.models.is_empty());
+        app.accept_catalog(2, new.clone(), Ok(vec!["new-model".into()]));
+        assert_eq!(app.settings.model, "new-model");
+        assert!(app.catalog_matches(&new));
+        app.settings.provider = "https://third.invalid/v1".into();
+        assert!(!app.catalog_matches(&app.settings));
+        let (_tx, rx) = mpsc::channel();
+        app.catalog_rx = Some(rx);
+        assert!(app.rx.is_none());
+    }
+    #[test]
+    fn failed_setup_save_does_not_claim_success() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        let blocker = f.0.join("file-instead-of-data-dir");
+        std::fs::write(&blocker, b"fixture").unwrap();
+        app.data = blocker;
+        app.choose_files_only();
+        assert!(!app.state.config.setup_complete);
+        assert!(app.panel == Panel::Welcome);
+        assert!(!app.notice.contains("Файлы и сессии доступны"));
+    }
+    #[test]
+    fn unverified_gateway_does_not_enable_tools() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        app.state.config.gateway = "http://127.0.0.1:9".into();
+        app.gateway("browser", json!({"action":"snapshot"}));
+        assert!(app.rx.is_none());
+        assert!(app.tool_output.contains("Подключите локальный шлюз"));
+    }
+    #[test]
+    fn welcome_and_settings_render_while_catalog_is_pending() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        let (_tx, rx) = mpsc::channel();
+        app.catalog_rx = Some(rx);
+        let ctx = egui::Context::default();
+        for panel in [Panel::Welcome, Panel::Settings] {
+            app.panel = panel;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 640.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| app.windows(ctx));
+            assert!(!output.shapes.is_empty());
+            assert!(ctx.used_rect().width() <= 1001.0, "setup window overflow");
+            assert!(app.rx.is_none());
+        }
     }
 }
 

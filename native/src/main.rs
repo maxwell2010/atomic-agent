@@ -83,7 +83,7 @@ fn main() -> eframe::Result<()> {
     }
     if args.iter().any(|a| a == "--self-check") {
         let health = api::health(&initial.config);
-        let report = serde_json::json!({"native":true,"version":env!("CARGO_PKG_VERSION"),"chats":initial.chats.len(),"snapshots":initial.snapshots.len(),"trash":initial.trash.len(),"profiles":initial.prefs.profiles.len(),"workspace":initial.config.workspace,"provider_ok":health.is_ok(),"browser_profile":"none"});
+        let report = serde_json::json!({"native":true,"version":env!("CARGO_PKG_VERSION"),"chats":initial.chats.len(),"snapshots":initial.snapshots.len(),"trash":initial.trash.len(),"profiles":initial.prefs.profiles.len(),"workspace":initial.config.workspace,"provider_ok":health.is_ok(),"provider_configured":!initial.config.provider.trim().is_empty(),"gateway_configured":!initial.config.gateway.trim().is_empty(),"setup_complete":initial.config.setup_complete,"browser_profile":"none"});
         if let Some(path) = value("--report") {
             let _ = std::fs::write(path, report.to_string());
         }

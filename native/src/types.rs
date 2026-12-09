@@ -45,6 +45,8 @@ impl Default for Preferences {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    #[serde(default)]
+    pub setup_complete: bool,
     pub provider: String,
     pub gateway: String,
     pub model: String,
@@ -57,8 +59,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            provider: "http://127.0.0.1:8089/v1".into(),
-            gateway: "http://127.0.0.1:8089".into(),
+            setup_complete: false,
+            provider: String::new(),
+            gateway: String::new(),
             model: String::new(),
             workspace: String::new(),
             max_tokens: 1024,

@@ -1,11 +1,18 @@
-Candy 0.3.1
+# Candy 0.3.2
 
-- Statically link the Windows C runtime so the desktop executable does not require a separate Visual C++ Redistributable. Validate the final PE imports before packaging.
-- Native Rust/egui desktop: independent application window, no HTML/WebView and no user browser profile.
-- Project chats, Markdown, collapsible details/spoilers, scoped file editor, session names with full-width input, snapshots, chat trash and saved rules/modes.
-- Replaceable OpenAI-compatible provider, model selector and configurable project root; basic chat and native files do not require Docker.
-- Lossless merge import from the previous full JSON backup; old browser storage and backup files are not changed.
-- Separate Chromium diagnostics for page text, DOM, console, network metadata, navigation timings and screenshots; manual click/JavaScript previews.
-- Optional existing sandbox gateway for Python, Node.js, TypeScript, Go and Rust; check result exit codes and cancel jobs between steps.
-- Native signed client updates on startup/every six hours, staging and verified activation on the next launch. Client updates leave backend/model/user data independent.
-- Both Candy.exe and Atomic Agent.exe now start the same native Rust client. Fresh backend/model provisioning remains separate in this first native release.
+- Русский язык по умолчанию в интерфейсе, основной инструкции и описании выпуска.
+- Журнал фактических результатов инструментов отделён от ответа модели. Если модель не вызвала инструменты, приложение явно сообщает, что действия не выполнялись.
+- Первый запуск с явным выбором: подключить готовый сервер модели или продолжить в режиме «Только файлы». Если модель не подключена, текст задания сохраняется в поле ввода.
+- Настройки остаются доступными при загрузке списка моделей. Устаревшие результаты запросов отбрасываются, возможности шлюза проверяются до включения инструментов.
+- Исправлен запрос метаданных GitHub, вызывавший HTTP 415. Пользователям 0.3.0 и 0.3.1 нужно скачать обновление вручную. Проверка подписи, архива и подготовка исполняемого файла проверены на опубликованном выпуске.
+- Среда выполнения Windows C встроена в исполняемый файл. Перед упаковкой проверяется отсутствие зависимости от отдельного Visual C++ Redistributable.
+- Собственное окно Rust/egui без HTML, WebView и профиля пользовательского браузера.
+- Чаты проектов, Markdown, спойлеры, редактор файлов, широкое поле имени сессии, снимки, корзина чатов, сохранённые правила и режимы.
+- Заменяемая OpenAI-совместимая модель и настраиваемая папка проектов. Для обычного чата и встроенных файлов Docker не нужен.
+- Импорт полной резервной копии объединяет данные, не изменяя старое хранилище браузера и исходные файлы копий.
+- Дополнительный отдельный Chromium: текст страницы, DOM, консоль, метаданные сети, время загрузки и скриншоты. Клики и JavaScript предварительно показываются для подтверждения.
+- Дополнительный установленный шлюз песочниц для Python, Node.js, TypeScript, Go и Rust; проверка кодов завершения и отмена заданий между шагами.
+- Подписанные обновления клиента проверяются при запуске и каждые шесть часов. Подготовленная версия активируется при следующем запуске, отдельно от backend, модели и пользовательских данных.
+- Candy.exe и Atomic Agent.exe запускают один и тот же нативный клиент. Установка нового backend и загрузка модели выполняются отдельно.
+
+Ранний выпуск: качество действий зависит от модели. Проверка с чистым профилем и отдельным backend не заменяет проверку установки Docker и модели на полностью чистом ПК.

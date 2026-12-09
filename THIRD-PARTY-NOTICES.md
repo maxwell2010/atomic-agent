@@ -2,6 +2,8 @@
 
 This source foundation does not bundle Docker Desktop, model weights, Strata engine packages, Python/Node/Go/Rust runtimes, Playwright browsers or container images. References and Docker build recipes are not permission to redistribute every upstream component.
 
+The published Windows ZIP additionally includes the official Python 3.14.11 embeddable distribution for the optional backend installer. Its pinned upstream URL and SHA-256 are recorded in `runtime-provenance.json`; upstream licence files are retained in the runtime directory. The native Candy.exe itself does not require Python. Docker Desktop, model weights and container images are not included in that ZIP.
+
 - Docker Desktop has its own subscription/license conditions; recipients must review eligibility and accept the terms themselves: https://docs.docker.com/subscription-billing/desktop-license/ and Windows prerequisites https://docs.docker.com/desktop/setup/install/windows-install/
 - Strata source is MIT, but signed binary distributions and their CUDA/other dependencies need separate notice review before bundling: https://github.com/Niko1221/Strata/blob/main/LICENSE
 - Model repository license must be checked at the exact chosen revision; this package includes no model: https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF/blob/main/LICENSE
