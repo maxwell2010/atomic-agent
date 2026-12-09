@@ -85,7 +85,7 @@ public static class AtomicAgentLauncher {
         throw new Exception("Не найден Python 3.12+. Используйте полный выпуск с runtime/python.exe или выберите установленный Python. Загрузки и установка программ автоматически не выполняются.");
     }
     static IEnumerable<string> DeployArgs(LauncherConfig c,string app,string mode) {
-        var args=new List<string>(new[]{"-I",Path.Combine(app,"deploy.py"),"--mode",mode,"--install-dir",c.InstallDir,"--data-dir",c.DataDir,"--workspace",c.Workspace,"--provider",c.Provider,"--model",c.Model,"--model-label",String.IsNullOrWhiteSpace(c.Label)?c.Model:c.Label,"--project",c.Project,"--execution-backend",c.Backend,"--ui-port",c.Port.ToString(),"--browser-enabled",c.Browser?"true":"false"});if(!String.IsNullOrEmpty(c.ProviderKeyFile))args.AddRange(new[]{"--provider-key-file",c.ProviderKeyFile});if(c.ManagedModel)args.AddRange(new[]{"--managed-model","true","--managed-model-path",c.ManagedModelPath,"--managed-runtime-archive",c.ManagedRuntimeArchive});if(c.ProviderLoopback)args.AddRange(new[]{"--provider-loopback","true"});return args;
+        var args=new List<string>(new[]{"-I",Path.Combine(app,"deploy.py"),"--mode",mode,"--install-dir",c.InstallDir,"--data-dir",c.DataDir,"--workspace",c.Workspace,"--provider",c.Provider,"--model",c.Model,"--model-label",String.IsNullOrWhiteSpace(c.Label)?c.Model:c.Label,"--project",c.Project,"--execution-backend",c.Backend,"--ui-port",c.Port.ToString(),"--browser-enabled",c.Browser?"true":"false"});if(!String.IsNullOrEmpty(c.ProviderKeyFile))args.AddRange(new[]{"--provider-key-file",c.ProviderKeyFile});if(c.ManagedModel)args.AddRange(new[]{"--managed-model","true","--managed-model-path",c.ManagedModelPath,"--managed-runtime-archive",c.ManagedRuntimeArchive});if(c.ProviderLoopback)args.AddRange(new[]{"--provider-loopback-host","true"});return args;
     }
     static void PrivateDirectory(string path){Directory.CreateDirectory(path);var acl=new DirectorySecurity();acl.SetAccessRuleProtection(true,false);var flags=InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit;acl.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User,FileSystemRights.FullControl,flags,PropagationFlags.None,AccessControlType.Allow));acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid,null),FileSystemRights.FullControl,flags,PropagationFlags.None,AccessControlType.Allow));Directory.SetAccessControl(path,acl);}
     static void Save(LauncherConfig c){PrivateDirectory(PointerDir);File.WriteAllText(PointerPath,Json.Serialize(c),new UTF8Encoding(false));}
@@ -149,6 +149,9 @@ public static class AtomicAgentLauncher {
         string[] samples={"--echo-args","","with spaces","Юникод папка","quote\"value",Path.Combine(drive,"folder with spaces")+Path.DirectorySeparatorChar,"backslash"+Path.DirectorySeparatorChar+"before"+Path.DirectorySeparatorChar};
         var actual=Json.Deserialize<string[]>(Capture(Application.ExecutablePath,samples,8000));
         if(actual.Length!=samples.Length-1)return 7;for(int i=1;i<samples.Length;i++)if(samples[i]!=actual[i-1])return 8;
+        var selection=new LauncherConfig{ProviderLoopback=true};var deploymentArgs=new List<string>(DeployArgs(selection,BundleRoot,"check"));
+        int loopback=deploymentArgs.IndexOf("--provider-loopback-host");if(loopback<0||deploymentArgs[loopback+1]!="true"||deploymentArgs.Contains("--provider-loopback"))return 9;
+        selection.ProviderLoopback=false;if(new List<string>(DeployArgs(selection,BundleRoot,"check")).Contains("--provider-loopback-host"))return 10;
         return 0;
     }
     [STAThread] public static int Main(string[] args){

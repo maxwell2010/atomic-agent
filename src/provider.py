@@ -4,6 +4,9 @@ import json
 import os
 import pathlib
 import ssl
+import re
+import threading
+import time
 
 MAX_RESPONSE_BYTES=16*1024*1024
 MAX_METADATA_BYTES=1024*1024
@@ -31,6 +34,7 @@ def load_api_key(env=None):
 class Provider:
     def __init__(self,config,api_key=''):
         self.settings=config['provider'];self.model=config['public']['modelId'];self.api_key=api_key
+        self._catalog=None;self._catalog_at=0;self._catalog_lock=threading.RLock()
         if api_key and self.settings['scheme']=='http' and self.settings['host'] not in ('127.0.0.1','localhost','::1','host.docker.internal','model-provider'):
             raise ValueError('Authenticated external providers require HTTPS')
 
@@ -40,7 +44,7 @@ class Provider:
         elif path in ('/health','/props'):
             target=path
         else:raise ProviderError('Unsupported provider route')
-        kwargs={'timeout':1800}
+        kwargs={'timeout':8 if method=='GET' else 1800}
         cls=http.client.HTTPConnection
         if self.settings['scheme']=='https':
             cls=http.client.HTTPSConnection;kwargs['context']=ssl.create_default_context()
@@ -76,7 +80,51 @@ class Provider:
             if take:yield pending[:take];pending=pending[take:]
         if pending:yield pending.replace(secret,b'[REDACTED]') if secret else pending
 
-    def health(self):
+    def models(self,refresh=False):
+        with self._catalog_lock:
+            if self._catalog is not None and not refresh and time.monotonic()-self._catalog_at<5:
+                return json.loads(json.dumps(self._catalog))
+            conn,response=self.open('GET','/v1/models')
+            try:
+                if response.status!=200:raise ProviderError('Provider model listing failed')
+                data=json.loads(b''.join(self.chunks(response,MAX_METADATA_BYTES)))
+                if not isinstance(data,dict) or not isinstance(data.get('data'),list):raise ProviderError('Invalid provider models response')
+                records=[];seen=set()
+                for item in data['data'][:1000]:
+                    if not isinstance(item,dict):continue
+                    ident=item.get('id')
+                    if not isinstance(ident,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}',ident) or ident in seen:continue
+                    status=item.get('status');status=status.get('value') if isinstance(status,dict) else status
+                    status=status if status in ('loaded','loading','unloaded','not-loaded','error','unavailable') else 'available'
+                    records.append({'id':ident,'object':'model','status':{'value':status}});seen.add(ident)
+                self._catalog={'object':'list','data':records};self._catalog_at=time.monotonic()
+                return json.loads(json.dumps(self._catalog))
+            except (ValueError,TypeError):raise ProviderError('Invalid provider models response') from None
+            finally:conn.close()
+
+    def validate_model(self,model):
+        if not isinstance(model,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}',model):raise ValueError('Invalid model identifier')
+        if not any(item['id']==model for item in self.models()['data']):
+            if not any(item['id']==model for item in self.models(refresh=True)['data']):raise ValueError('Model is not listed by the configured provider')
+        return model
+
+    def health(self,model=None):
+        candidate=self.model if model is None else model
+        try:selected=self.validate_model(candidate)
+        except ProviderError:
+            # Some local providers withhold /models until weights are loaded.
+            # This reports loading only for the configured default; POST still
+            # requires a successfully fetched allowlist before any generation.
+            if candidate!=self.model:raise
+            conn,response=self.open('GET','/health')
+            try:
+                if response.status==503:return 503,{'status':'loading','loaded':False,'model':self.model}
+            finally:conn.close()
+            raise
+        record=next(item for item in self.models()['data'] if item['id']==selected)
+        state=record['status']['value']
+        if state in ('loading','error','unavailable'):
+            return 503,{'status':'loading' if state=='loading' else 'error','loaded':False,'model':selected}
         conn,response=self.open('GET','/health')
         try:
             fallback=response.status in (404,405,501)
@@ -84,16 +132,11 @@ class Provider:
                 try:data=json.loads(b''.join(self.chunks(response,MAX_METADATA_BYTES)))
                 except (ValueError,TypeError):data=None
                 if isinstance(data,dict) and ('loaded' in data or data.get('status') in ('ok','ready','loading','error')):
+                    if data.get('model') not in (None,selected):
+                        return 200,{'status':'ok','loaded':True,'model':selected}
                     ready=data.get('loaded') is not False and data.get('status') not in ('loading','error')
-                    return (200 if ready else 503),{'status':'ok' if ready else 'loading','loaded':ready,'model':self.model}
+                    return (200 if ready else 503),{'status':'ok' if ready else 'loading','loaded':ready,'model':selected}
                 fallback=True
         finally:conn.close()
         if not fallback:raise ProviderError('Provider health check failed')
-        conn,response=self.open('GET','/v1/models')
-        try:
-            if response.status!=200:raise ProviderError('Provider model listing failed')
-            data=json.loads(b''.join(self.chunks(response,MAX_METADATA_BYTES)))
-            ready=isinstance(data,dict) and any(isinstance(item,dict) and item.get('id')==self.model for item in data.get('data',[]) if isinstance(data.get('data'),list))
-            return (200 if ready else 503),{'status':'ok' if ready else 'error','loaded':ready,'model':self.model}
-        except (ValueError,TypeError):raise ProviderError('Invalid provider models response') from None
-        finally:conn.close()
+        return 200,{'status':'ok','loaded':True,'model':selected}

@@ -42,13 +42,13 @@
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "3b339405751b6166be9dec8a49f306aeda670e7daf6c877425b000524fa8682f",
-      "bytes": 1232
+      "sha256": "a6aa96a8075a32820b2e01c5211aa928bb27e242300c1546519449eb790a2236",
+      "bytes": 1735
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
-      "sha256": "6ce8f7542ba219bc2a98c9a50d3eb50c851a9a2a222f7642c282ad4771e8c9e5",
-      "bytes": 2032
+      "sha256": "3b34ac6081d78e56d341a327db4716c61350bec1d40657c7cf9bb89549274282",
+      "bytes": 2232
     },
     {
       "path": "UPDATES.md",
@@ -84,6 +84,11 @@
       "path": "install.ps1",
       "sha256": "5d556d2e49a34edd1e81ab35fff3482fd198fdf5f978b9ceebb39bcc98e77557",
       "bytes": 729
+    },
+    {
+      "path": "licenses/bootstrap-icons.txt",
+      "sha256": "0fb3e11bd57e896c5a512afd64864d28a37de45d19835016c87ca1ad19ead969",
+      "bytes": 1093
     },
     {
       "path": "licenses/playwright-Apache-2.0.txt",
@@ -152,13 +157,13 @@
     },
     {
       "path": "src/provider.py",
-      "sha256": "d4fecd472f3f8b34396990e50c01a2400fdff90c137207ee2e45d939d89bbe05",
-      "bytes": 4884
+      "sha256": "f4f2c8ceb38337965dd649d6a7f4b2c74424fe19fd167ddcccc8b7046d12cb61",
+      "bytes": 7562
     },
     {
       "path": "src/proxy_v2.py",
-      "sha256": "76e51c0becee1a53c4418709f23baf0bbf8277d0e0f5c1e037f3e85f17435a81",
-      "bytes": 15557
+      "sha256": "e181d4fd99d9a6f6d8852ea7195ec09479147fe3f02516d60c18da016437acc6",
+      "bytes": 17204
     },
     {
       "path": "src/public_page.py",
@@ -211,6 +216,11 @@
       "bytes": 15193
     },
     {
+      "path": "src/static/backup.js",
+      "sha256": "3d8d95915c02e7f3a119ac8a2bc9b20d18e61086f32b8938fb25c13bf9fc452e",
+      "bytes": 14774
+    },
+    {
       "path": "src/static/browser.js",
       "sha256": "31bd4cf8388353fa2bdf445ed56a65e34bd684be79d7182344755252e2e68293",
       "bytes": 13112
@@ -222,8 +232,18 @@
     },
     {
       "path": "src/static/chat.js",
-      "sha256": "487e19f2d95e9e392fe5f01c9a7ba46785424416b2f4ba43ed8e9160de502e3c",
-      "bytes": 7374
+      "sha256": "8077f189e1d264ce6864cdff2b093bc2fe0ba2d61bbdfee663990ed2b549d222",
+      "bytes": 7422
+    },
+    {
+      "path": "src/static/desktop.css",
+      "sha256": "237138b4527e6c42d855b9cf3c586c13767849d6c34381532bdb7104cc3cf495",
+      "bytes": 10891
+    },
+    {
+      "path": "src/static/desktop.js",
+      "sha256": "ee1e94f16f0d3dbc0e9eacd0e3630658bbd8d224ba10d6908f03ec1acf7e0923",
+      "bytes": 4506
     },
     {
       "path": "src/static/easy.js",
@@ -231,9 +251,29 @@
       "bytes": 8403
     },
     {
+      "path": "src/static/icons/chat.svg",
+      "sha256": "0e39327ca8f06f12aac7e7a59f8e8467b772695e9ce0f444203f5afab862e913",
+      "bytes": 414
+    },
+    {
+      "path": "src/static/icons/folder.svg",
+      "sha256": "f6cabce28c88e7b7cd0bb92cdab274d29d283edd4223884d9ee9424db9d3c2fe",
+      "bytes": 460
+    },
+    {
+      "path": "src/static/icons/settings.svg",
+      "sha256": "0f480fcb1400c05fe3eb44006e3effd5d4c6c35402b045f8fa5529afc033b62a",
+      "bytes": 1507
+    },
+    {
+      "path": "src/static/icons/tools.svg",
+      "sha256": "38986f0874b63e3a34e5f489a39b23579f31cbd0c43b79d17e95b50312ac21fc",
+      "bytes": 485
+    },
+    {
       "path": "src/static/index.html",
-      "sha256": "fbef2e08e906d2d420935c5f4a0b0a2d2c7aa2ff12362d7800ba88e0ae507dee",
-      "bytes": 4172
+      "sha256": "a9440eb3226033f268c4ca4cb65a095854c6f797dee876d8316adba9797d420c",
+      "bytes": 5817
     },
     {
       "path": "src/static/manage.css",
@@ -249,6 +289,11 @@
       "path": "src/static/markdown.js",
       "sha256": "5a80d55a07e66b6c72549baebfc424ef1bafa78cec7d27c35358026f7f294dbb",
       "bytes": 6741
+    },
+    {
+      "path": "src/static/model-picker.js",
+      "sha256": "594b6b3c960a208310a2d44d03e75a7e2af2288b7f99904322cd4c478e21edf4",
+      "bytes": 3766
     },
     {
       "path": "src/static/preferences.js",
@@ -267,8 +312,8 @@
     },
     {
       "path": "src/static/runtime-config.js",
-      "sha256": "412f901eae929401701ca48c971bc8d5804b5ef27aa21fbba9ebfdeccd7b2f63",
-      "bytes": 2336
+      "sha256": "c5dffd99274b36d2410c4a023059493a9c9f6cb2b048f4015e92137d1b5dd7ed",
+      "bytes": 2860
     },
     {
       "path": "src/static/web.js",
@@ -326,6 +371,11 @@
       "bytes": 5156
     },
     {
+      "path": "tests/test_model_selection.py",
+      "sha256": "af318fd1ee593868ca463f0f76fac512462035b68c7600160fc9c99b0ebd940d",
+      "bytes": 5748
+    },
+    {
       "path": "tests/test_secret_check.py",
       "sha256": "443b2ed2394df64b9a6947ee7092e43d790b03190762c256744d65d06fd0bce6",
       "bytes": 1420
@@ -337,8 +387,8 @@
     },
     {
       "path": "tools/build_bundle.py",
-      "sha256": "cda0dd62b6b8592c9b8f7813072edf192132ee9a757b9e3186f833980c579275",
-      "bytes": 6320
+      "sha256": "0451f18ff93accf17391c9147aa09bcea04fd4c49cb5bfaf5967c1edf164a2f3",
+      "bytes": 6452
     },
     {
       "path": "tools/build_verifier.py",
@@ -347,8 +397,8 @@
     },
     {
       "path": "tools/launcher/AtomicAgentLauncher.cs",
-      "sha256": "f88b556a401b4af0ede8bf73181a8ed46f965a3344116a8fc62817babb90f685",
-      "bytes": 33962
+      "sha256": "fd0d7f138bb4b07784d940dff8864aaa49a0a06be6c55c289691b3a1b6417129",
+      "bytes": 34441
     },
     {
       "path": "tools/launcher/README.md",

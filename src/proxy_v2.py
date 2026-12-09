@@ -162,7 +162,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         if self.command == 'GET' and path == '/client-config':
             data=json.dumps(RUNTIME_CONFIG['public'],ensure_ascii=False).encode()
             self.send_response(200);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data);return
-        static = {'/markdown.js': ('markdown.js', 'text/javascript; charset=utf-8'), '/project-create.js': ('project-create.js', 'text/javascript; charset=utf-8'), '/runtime-config.js': ('runtime-config.js', 'text/javascript; charset=utf-8'), '/preferences.js': ('preferences.js', 'text/javascript; charset=utf-8'), '/easy.js': ('easy.js', 'text/javascript; charset=utf-8'), '/browser.js': ('browser.js', 'text/javascript; charset=utf-8'), '/web.js': ('web.js', 'text/javascript; charset=utf-8'), '/runner.js': ('runner.js', 'text/javascript; charset=utf-8'), '/manage.js': ('manage.js', 'text/javascript; charset=utf-8'), '/manage.css': ('manage.css', 'text/css; charset=utf-8'), '/agent.js': ('agent.js', 'text/javascript; charset=utf-8'), '/': ('index.html', 'text/html; charset=utf-8'), '/index.html': ('index.html', 'text/html; charset=utf-8'), '/chat.css': ('chat.css', 'text/css; charset=utf-8'), '/chat.js': ('chat.js', 'text/javascript; charset=utf-8')}
+        static = {'/desktop.css': ('desktop.css', 'text/css; charset=utf-8'), '/desktop.js': ('desktop.js', 'text/javascript; charset=utf-8'), '/backup.js': ('backup.js', 'text/javascript; charset=utf-8'), '/icons/chat.svg': ('icons/chat.svg', 'image/svg+xml'), '/icons/folder.svg': ('icons/folder.svg', 'image/svg+xml'), '/icons/tools.svg': ('icons/tools.svg', 'image/svg+xml'), '/icons/settings.svg': ('icons/settings.svg', 'image/svg+xml'), '/model-picker.js': ('model-picker.js', 'text/javascript; charset=utf-8'), '/markdown.js': ('markdown.js', 'text/javascript; charset=utf-8'), '/project-create.js': ('project-create.js', 'text/javascript; charset=utf-8'), '/runtime-config.js': ('runtime-config.js', 'text/javascript; charset=utf-8'), '/preferences.js': ('preferences.js', 'text/javascript; charset=utf-8'), '/easy.js': ('easy.js', 'text/javascript; charset=utf-8'), '/browser.js': ('browser.js', 'text/javascript; charset=utf-8'), '/web.js': ('web.js', 'text/javascript; charset=utf-8'), '/runner.js': ('runner.js', 'text/javascript; charset=utf-8'), '/manage.js': ('manage.js', 'text/javascript; charset=utf-8'), '/manage.css': ('manage.css', 'text/css; charset=utf-8'), '/agent.js': ('agent.js', 'text/javascript; charset=utf-8'), '/': ('index.html', 'text/html; charset=utf-8'), '/index.html': ('index.html', 'text/html; charset=utf-8'), '/chat.css': ('chat.css', 'text/css; charset=utf-8'), '/chat.js': ('chat.js', 'text/javascript; charset=utf-8')}
         if self.command == 'GET' and path in static:
             name, mime = static[path]
             content = (pathlib.Path(__file__).resolve().parent / 'static' / name).read_bytes()
@@ -196,18 +196,28 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             try:
                 validate_json(body, path)
                 obj=json.loads(body)
+                try:PROVIDER.validate_model(obj.get('model',PROVIDER.model))
+                except ValueError:raise GuardError('Requested model is not listed by the configured provider') from None
                 requested=obj.get('max_completion_tokens',obj.get('max_tokens'))
                 if requested is not None and requested>RUNTIME_CONFIG['public']['outputLimit']:
                     raise GuardError('Configured output token limit exceeded')
             except GuardError as exc:
                 self.reject(400, str(exc)); return
+            except ProviderError:
+                self.reject(503,'Provider model listing is unavailable');return
         sent = False
         upstream = None
         try:
             if self.command == 'GET' and path == '/health':
-                status, result = PROVIDER.health()
+                query=urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query,keep_blank_values=True,max_num_fields=4)
+                if set(query)-{'model'} or 'model' in query and len(query['model'])!=1:
+                    self.reject(400,'Invalid model health query');return
+                status, result = PROVIDER.health(query.get('model',[None])[0])
                 data=json.dumps(result).encode()
                 self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(data);return
+            if self.command == 'GET' and path == '/v1/models':
+                data=json.dumps(PROVIDER.models()).encode()
+                self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.end_headers();self.wfile.write(data);return
             upstream, response = PROVIDER.open(self.command, path, body or None)
             if response.status >= 400:
                 self.reject(response.status if 400 <= response.status <= 599 else 502, 'Provider request failed (HTTP '+str(response.status)+')');return
@@ -222,6 +232,8 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(chunk);self.wfile.flush()
         except (BrokenPipeError,ConnectionResetError):
             pass
+        except ValueError:
+            if not sent:self.reject(400,'Invalid or unavailable model selection')
         except Exception:
             if not sent:self.reject(502,'Model provider unavailable')
         finally:

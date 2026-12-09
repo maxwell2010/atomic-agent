@@ -1,7 +1,11 @@
 Atomic Agent 0.2.2
 
+- New desktop UI based on the user's Codex reference: dark workspace, navigation rail, project chats, search, tools drawer and compact composer.
+- Select and remember models listed by the configured provider; the server validates every selected model before generation.
+- Full local backup export/import with merging, preserved snapshots/trash/rules, conflict handling and rollback on storage errors.
 - Add wrapping controls and consistent gaps in the workspace folder dialog, including file lists.
 - Remove the inner blue focus outline from the chat composer; retain a subtle outer focus border and keyboard focus indicators on other controls.
+- Correct the launcher's loopback provider argument and verify it against the real deployment parser.
 
 - Portable Windows launcher and first-run configuration.
 - Configurable project storage and OpenAI-compatible provider with verified HTTPS and server-side credentials.

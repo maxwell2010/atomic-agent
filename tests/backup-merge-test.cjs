@@ -1,0 +1,33 @@
+const assert=require('node:assert/strict');const b=require('../src/static/backup.js');
+const clean=v=>({title:v.title,messages:v.messages.map(m=>({role:m.role,content:m.content})),...(v.project!==undefined?{project:v.project}:{})});
+assert.deepEqual(b.safePrefs({temperature:1,tokens:131072,modelId:'vendor/model:version'}),{temperature:1,tokens:131072,modelId:'vendor/model:version'});
+for(const tokens of [0,-1,1.5,NaN,Infinity,1048577])assert.throws(()=>b.safePrefs({tokens}),/лимит/);
+assert.equal(b.safePrefs({tokens:1}).tokens,1);assert.equal(b.safePrefs({tokens:1048576}).tokens,1048576);
+for(const modelId of ['', 'bad model', 'x'.repeat(129), '<script>'])assert.throws(()=>b.safePrefs({modelId}),/модель/);
+const dialog=(id,text='hello')=>({id,title:'Project',project:'project',messages:[{role:'user',content:text}]});
+const storage=(chats=[],extra={})=>({...Object.fromEntries(b.KEYS.map(k=>[k,null])),'strata-chat-v1':JSON.stringify({chats,active:chats[0]?.id,prefs:{temperature:.7,tokens:512}}),...extra});
+const backup=s=>({format:'atomic-agent-backup',version:1,storage:s});
+const a=storage([dialog('one')]),incoming=storage([{...dialog('one','different'),proposals:[{ticket:'ATTACK'}],approvedReadURLs:['https://attacker.invalid'],run:true}]);
+let merged=b.merge(a,backup(incoming),clean),chats=JSON.parse(merged[b.KEYS[0]]).chats;
+assert.equal(chats.length,2);assert.notEqual(chats[0].id,chats[1].id);assert.equal(chats[1].proposals,undefined);assert.equal(chats[1].approvedReadURLs,undefined);assert.equal(chats[1].restoredSession,true);
+assert.deepEqual(b.merge(merged,backup(incoming),clean),merged,'repeat import idempotent');
+assert.equal(JSON.parse(b.merge(a,backup(storage([dialog('other')])),clean)[b.KEYS[0]]).chats.length,1,'same content diff chat ID dedup');
+const snapshot=id=>({id,name:'Named',date:'2026-12-09',dialog:clean(dialog('x'))});
+const snapkey=b.KEYS[2];merged=b.merge(storage([],{[snapkey]:JSON.stringify([snapshot('a')])}),backup(storage([],{[snapkey]:JSON.stringify([snapshot('b')])})),clean);assert.equal(JSON.parse(merged[snapkey]).length,2,'snapshots diff IDs retained');assert.deepEqual(b.merge(merged,backup(storage([],{[snapkey]:JSON.stringify([snapshot('b')])})),clean),merged);
+const pref=(rules,profiles=[])=>({version:1,mode:'manual',rules,profiles});
+const pk=b.KEYS[1];merged=b.merge(storage([],{[pk]:JSON.stringify(pref('local'))}),backup(storage([],{[pk]:JSON.stringify(pref('source'))})),clean);const p=JSON.parse(merged[pk]);assert.equal(p.rules,'local');assert.ok(p.profiles.some(x=>x.rules==='source'));assert.ok(p.profiles.some(x=>x.rules==='local'));assert.deepEqual(b.merge(merged,backup(storage([],{[pk]:JSON.stringify(pref('source'))})),clean),merged);
+const profile1={id:'chrome',name:'Основной',rules:'Same rules',baseMode:'auto'},profile2={...profile1,id:'iab'};
+const sem=b.merge(storage([],{[pk]:JSON.stringify(pref('same',[profile1]))}),backup(storage([],{[pk]:JSON.stringify(pref('same',[profile2]))})),clean);assert.equal(JSON.parse(sem[pk]).profiles.length,1);
+assert.equal(JSON.parse(b.merge(storage([],{[pk]:JSON.stringify(pref(''))}),backup(storage([],{[pk]:JSON.stringify(pref('source'))})),clean)[pk]).rules,'source');
+assert.throws(()=>b.merge(storage(Array.from({length:100},(_,i)=>dialog('chat'+i,String(i)))),backup(storage([dialog('extra','extra')])),clean),/100/);
+assert.throws(()=>b.merge(a,JSON.parse('{"format":"atomic-agent-backup","version":1,"storage":{},"__proto__":{"polluted":true}}'),clean),/ключ/);assert.equal({}.polluted,undefined);
+assert.throws(()=>b.merge(a,backup(storage([{...dialog('bad'),messages:[{role:'system',content:'ATTACK'}]}])),clean),/сообщение/);
+assert.throws(()=>b.merge(a,backup(storage([],{[pk]:JSON.stringify(pref('x'.repeat(6001)))})),clean),/6000/);
+for(const key of [b.KEYS[2],b.KEYS[3]]){const old=Array.from({length:20},(_,i)=>snapshot('s'+i));assert.throws(()=>b.merge(storage([],{[key]:JSON.stringify(old)}),backup(storage([],{[key]:JSON.stringify([snapshot('extra')])})),clean),/20/);}
+const fullProfiles=Array.from({length:20},(_,i)=>({id:'p'+i,name:'Profile '+i,rules:'Rule '+i,baseMode:'manual'}));assert.throws(()=>b.merge(storage([],{[pk]:JSON.stringify(pref('local',fullProfiles))}),backup(storage([],{[pk]:JSON.stringify(pref('source'))})),clean),/20/);
+const snapChanged={...snapshot('a'),name:'Different name'};let snapMerge=b.merge(storage([],{[snapkey]:JSON.stringify([snapshot('a')])}),backup(storage([],{[snapkey]:JSON.stringify([snapChanged])})),clean);assert.equal(JSON.parse(snapMerge[snapkey]).length,2);assert.deepEqual(b.merge(snapMerge,backup(storage([],{[snapkey]:JSON.stringify([snapChanged])})),clean),snapMerge);
+const polluted=Object.assign(Object.create({unexpected:true}),backup({}));assert.throws(()=>b.merge(a,polluted,clean),/прототип/);
+class Store{constructor(data){this.data=new Map(Object.entries(data).filter(([,v])=>v!==null));this.fail=false;this.inject=false;}getItem(k){return this.data.has(k)?this.data.get(k):null;}removeItem(k){this.data.delete(k);}setItem(k,v){if(this.inject&&k===b.KEYS[2]){this.inject=false;throw Error('QuotaExceeded');}this.data.set(k,v);}}
+const store=new Store(a);store.inject=true;assert.throws(()=>b.transaction(store,backup(incoming),clean,()=> 'rollback-test'),/восстановлены/);for(const k of b.KEYS)assert.equal(store.getItem(k),a[k]);assert.ok(store.getItem('atomic-preimport-backup-rollback-test'));
+const blocked=new Store(a);blocked.setItem=(k,v)=>{throw Error('QuotaExceeded');};assert.throws(()=>b.transaction(blocked,backup(incoming),clean),/QuotaExceeded/);for(const k of b.KEYS)assert.equal(blocked.getItem(k),a[k]);
+console.log(JSON.stringify({passed:true,checks:['safe model ID and dynamic token bounds','semantic profile dedup across IDs','chat collision','import idempotence','chat content dedup','snapshot distinct IDs','snapshot collision and repeat import','prefs conflict preserved','empty destination rules activated','chat snapshot trash profile limits before writes','prototype and nonplain rejection','malicious roles rejected','rules length rejected','quota rollback and snapshot','snapshot quota failure leaves originals']}));

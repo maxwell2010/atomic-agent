@@ -9,4 +9,6 @@ This source foundation does not bundle Docker Desktop, model weights, Strata eng
 - The derived browser seccomp profile is based on the Playwright repository's Docker profile. Retain its upstream license and provenance: https://github.com/microsoft/playwright/blob/v1.64.1/utils/docker/seccomp_profile.json . Export includes the relevant Apache license text under licenses.
 - Python, Node.js, Go, Rust, TypeScript, Ubuntu/Debian and their packages each have their own licensing/notice obligations. No complete generated dependency SBOM or license compliance certification is included. Review actual pinned target images before redistributing them.
 
+- Bootstrap Icons 1.11.3 supplies the chat, folder, sliders and gear icons under MIT. Source: https://github.com/twbs/icons/tree/v1.11.3 ; license text is retained in `licenses/bootstrap-icons.txt`.
+
 No original application license is selected here. The owner should choose it explicitly before public release; upstream licensing does not automatically license newly authored application code.
