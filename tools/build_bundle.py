@@ -41,7 +41,7 @@ def build(source,out):
         # Compiled service images must be rebuilt from this sanitized source.
         if relative=='Dockerfile':text=text.replace('COPY static /app/static','COPY static /app/static')
         payload['src/'+relative]=text.encode()
-    for relative in ['.gitattributes','.gitignore','VERSION','deploy.py','deployment.py','updater.py','install.ps1','start.cmd','README.md','ARCHITECTURE.md','PRIVACY.md','THIRD-PARTY-NOTICES.md','updates/crypto.ps1','updates/trusted-key.xml','tools/secret_check.py','tools/check_native_pe.py','tools/launcher/AtomicAgentLauncher.cs','tools/launcher/build.ps1','tools/launcher/README.md']:
+    for relative in ['.gitattributes','.gitignore','VERSION','deploy.py','deployment.py','updater.py','install.ps1','start.cmd','README.md','ARCHITECTURE.md','PRIVACY.md','THIRD-PARTY-NOTICES.md','updates/crypto.ps1','updates/trusted-key.xml','tools/secret_check.py','tools/check_native_pe.py','tools/first_run_test.py','tools/launcher/AtomicAgentLauncher.cs','tools/launcher/build.ps1','tools/launcher/README.md']:
         payload[relative]=(META/relative).read_bytes()
     for relative in ['bootstrap.py','bootstrap-catalog.json','UPDATES.md','RELEASE-NOTES.md','tools/pack_release.py','tools/build_verifier.py','updates/SignatureVerifier.cs']:
         if (META/relative).is_file():payload[relative]=(META/relative).read_bytes()

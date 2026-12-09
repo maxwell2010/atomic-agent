@@ -1,0 +1,40 @@
+name: Published Candy clean-profile CLI smoke
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published stable version to verify (CLI only)
+        required: true
+        default: '0.3.1'
+        type: string
+permissions:
+  contents: read
+jobs:
+  published-first-run:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: '3.14'
+      - name: Test first-run verifier with synthetic fixtures
+        shell: pwsh
+        run: |
+          python -B -m unittest discover -s tests -p test_first_run_test.py -v
+          if($LASTEXITCODE -ne 0){throw 'First-run verifier tests failed'}
+      - name: Verify published release and run isolated native CLI checks
+        shell: pwsh
+        env:
+          CANDY_TEST_VERSION: ${{ inputs.version }}
+        run: |
+          python -B tools/first_run_test.py --version "$env:CANDY_TEST_VERSION" --report-dir "$env:RUNNER_TEMP/CandyFirstRunReports"
+          if($LASTEXITCODE -ne 0){throw 'Published first-run CLI smoke failed'}
+      - name: Record CLI evidence summary
+        if: always()
+        shell: pwsh
+        run: |
+          $report=Join-Path $env:RUNNER_TEMP 'CandyFirstRunReports/first-run.md'
+          if(Test-Path -LiteralPath $report){Get-Content -LiteralPath $report -Raw | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY}
