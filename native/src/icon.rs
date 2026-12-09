@@ -17,13 +17,15 @@ fn sample(x: f32, y: f32) -> [u8; 4] {
     let dy = y - 0.5;
     let r2 = dx * dx + dy * dy;
     // An open C with broad arms remains legible at the 16-pixel Explorer size.
-    let c = (0.18 * 0.18..=0.305 * 0.305).contains(&r2)
-        && !(x > 0.52 && dy.abs() < 0.157);
+    let c = (0.18 * 0.18..=0.305 * 0.305).contains(&r2) && !(x > 0.52 && dy.abs() < 0.157);
     // The small agent visor also reads as the C's circuit connection.
     let visor = rounded(x, y, 0.58, 0.5, 0.15, 0.052, 0.035);
-    let eyes = ((x - 0.535).abs() < 0.014 || (x - 0.625).abs() < 0.014)
-        && (y - 0.5).abs() < 0.018;
-    if (c || visor) && !eyes { mint } else { background }
+    let eyes = ((x - 0.535).abs() < 0.014 || (x - 0.625).abs() < 0.014) && (y - 0.5).abs() < 0.018;
+    if (c || visor) && !eyes {
+        mint
+    } else {
+        background
+    }
 }
 
 /// Return straight-alpha sRGB RGBA pixels for the window and executable icon.
@@ -43,12 +45,18 @@ pub fn rgba(size: u32) -> Vec<u8> {
                         (x as f32 + (sx as f32 + 0.5) / samples as f32) / size as f32,
                         (y as f32 + (sy as f32 + 0.5) / samples as f32) / size as f32,
                     );
-                    for i in 0..3 { sum[i] += p[i] as u32 * p[3] as u32; }
+                    for i in 0..3 {
+                        sum[i] += p[i] as u32 * p[3] as u32;
+                    }
                     sum[3] += p[3] as u32;
                 }
             }
             for channel in sum.iter().take(3) {
-                pixels.push(if sum[3] == 0 { 0 } else { ((channel + sum[3] / 2) / sum[3]) as u8 });
+                pixels.push(if sum[3] == 0 {
+                    0
+                } else {
+                    ((channel + sum[3] / 2) / sum[3]) as u8
+                });
             }
             pixels.push(((sum[3] + samples * samples / 2) / (samples * samples)) as u8);
         }

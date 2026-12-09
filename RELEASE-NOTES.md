@@ -1,5 +1,6 @@
-Candy 0.3.0
+Candy 0.3.1
 
+- Statically link the Windows C runtime so the desktop executable does not require a separate Visual C++ Redistributable. Validate the final PE imports before packaging.
 - Native Rust/egui desktop: independent application window, no HTML/WebView and no user browser profile.
 - Project chats, Markdown, collapsible details/spoilers, scoped file editor, session names with full-width input, snapshots, chat trash and saved rules/modes.
 - Replaceable OpenAI-compatible provider, model selector and configurable project root; basic chat and native files do not require Docker.

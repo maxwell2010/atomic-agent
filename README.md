@@ -4,7 +4,7 @@ Candy is the desktop AI agent from [mintcandy.pro](https://mintcandy.pro) and [m
 
 Windows application for a configurable AI model, scoped project files and isolated tools.
 
-## Native desktop - 0.3.0
+## Native desktop - 0.3.1
 
 Candy.exe is a native Rust/egui application. It has its own window, chat history and settings. It does not host HTML, use WebView or open the user's default browser. Atomic Agent.exe in new releases is an identical compatibility copy of the Rust executable.
 

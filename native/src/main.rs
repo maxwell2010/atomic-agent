@@ -104,15 +104,24 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([1000.0, 640.0])
-            .with_icon(eframe::egui::IconData{rgba:icon::rgba(64),width:64,height:64}),
+            .with_icon(eframe::egui::IconData {
+                rgba: icon::rgba(64),
+                width: 64,
+                height: 64,
+            }),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    eframe::run_native(
+    if let Err(error) = eframe::run_native(
         "Candy от MintCandy",
         options,
         Box::new(move |cc| Ok(Box::new(app::CandyApp::new(cc, data, initial)))),
-    )
+    ) {
+        startup_error(&format!(
+            "Не удалось открыть окно Candy. Проверьте графический драйвер.\n{error}"
+        ));
+    }
+    Ok(())
 }
 
 fn startup_error(text: &str) {

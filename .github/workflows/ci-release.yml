@@ -7,6 +7,8 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  RUSTFLAGS: -C target-feature=+crt-static
 jobs:
   test:
     runs-on: windows-latest
@@ -83,6 +85,8 @@ jobs:
           cargo +1.100.1 build --locked --release --manifest-path native/Cargo.toml
           if($LASTEXITCODE -ne 0){throw 'Native desktop build failed'}
           Copy-Item -LiteralPath native/target/release/candy-desktop.exe -Destination Candy.exe
+          python -B tools/check_native_pe.py --require-system-runtime Candy.exe
+          if($LASTEXITCODE -ne 0){throw 'Native desktop depends on a non-system runtime'}
           python -B tools/pack_release.py --out dist
           if($LASTEXITCODE -ne 0){throw 'Packaging failed'}
           python -B tools/secret_check.py (Get-ChildItem dist/*.zip).FullName
