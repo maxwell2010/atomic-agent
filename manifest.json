@@ -42,8 +42,8 @@
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "da298a30d1616b38c176b3accbdb8715e78f03a67d70ab51b107c3af1c4b7c1c",
-      "bytes": 10215
+      "sha256": "1544370defe29e77d355f00c5cc0a9d038fc0fd22b65bd7b9ae9ef14addab87e",
+      "bytes": 11518
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -57,7 +57,7 @@
     },
     {
       "path": "VERSION",
-      "sha256": "40b8eb4000a913a7791090535f291d3d369874162a89ef3c9e3d4e887a1b9e79",
+      "sha256": "f62184cee8787f2f6941c82041a5725d4edc9aa293ebe5dbf664406e82ec1fe1",
       "bytes": 6
     },
     {
@@ -102,12 +102,12 @@
     },
     {
       "path": "native/Cargo.lock",
-      "sha256": "29c3c1d64f18ac8818a4b62acc7c196794ed6e3c04f09e509ba7186e738147da",
+      "sha256": "24e6b91d12fa7ce6026aabc84dd0feb5596cdf35ad7f2b086dd65c9ffb922cb2",
       "bytes": 120448
     },
     {
       "path": "native/Cargo.toml",
-      "sha256": "443f29facb2d665c07e1d37f8309c4167067337ba4625cc6821d5b7784fd4d9b",
+      "sha256": "7dd4f4d37bd57450159faf9e14c612b04548ff325a18906aa9a27565fc6fdad7",
       "bytes": 952
     },
     {
@@ -122,8 +122,8 @@
     },
     {
       "path": "native/src/api.rs",
-      "sha256": "8a1cc35b2edb5163594d51bd9ec2988798b3329ed117de25e1cb83aec293a386",
-      "bytes": 201545
+      "sha256": "f74fb3b79ade3e9d10d9fba5f1a9f763a4d030942348f5af280446c5237e796d",
+      "bytes": 218228
     },
     {
       "path": "native/src/app.rs",
@@ -352,7 +352,7 @@
     },
     {
       "path": "src/static/index.html",
-      "sha256": "c698983f73f40c3e8072ccd2ca92384fa5f731b2fff421456745188e3298883e",
+      "sha256": "e2e9a6bd423e56412e04a0cf7be56186acdcd057febc2efbd5deb1a341b0a3eb",
       "bytes": 6119
     },
     {
@@ -492,7 +492,7 @@
     },
     {
       "path": "tools/first_run_test.py",
-      "sha256": "76691f17a4fcb58c97a59edd06c9ac687d96b46ec788fd07aaa16fdbe997d197",
+      "sha256": "f9769460e6f604f2ba5d38e2b85f726492eec0e070ed9aa076600157769755a9",
       "bytes": 22183
     },
     {
