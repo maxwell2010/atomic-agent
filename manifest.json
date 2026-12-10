@@ -37,13 +37,13 @@
     },
     {
       "path": "README.md",
-      "sha256": "fc6906bd6d11133bfd52945b575c727d47bbd2a19561cec46e900c42684b487f",
-      "bytes": 11001
+      "sha256": "d36be1e37008556c918dcd8607efc68af53a5d2713af753c465b3320e1ec7538",
+      "bytes": 11503
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "69ff0b2f842677758d5298b9ef1288cad0b016ac39d32125148acfdeb5e8086c",
-      "bytes": 4834
+      "sha256": "fac3f2d8c75dde34220e3c42f80b4879c3809c2ef170f71a0a6f5cf61d506097",
+      "bytes": 5907
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -57,7 +57,7 @@
     },
     {
       "path": "VERSION",
-      "sha256": "027a61167f091a427fa7844dcac0c5141bafbcbdcadc7e04a93578147ab956f2",
+      "sha256": "d5d1d767be9218f02ebda081a83a2b2fede85055e910e5a94a09329966486fcc",
       "bytes": 6
     },
     {
@@ -87,7 +87,7 @@
     },
     {
       "path": "licenses/Rust-dependencies.txt",
-      "sha256": "182e423b3239a492cc21081848a8f593d273418cc16014e535bf6b5373702e14",
+      "sha256": "d29fa6d4315aecd8908028e8b01773fd32fd4386701e82ea55a848368cdd4189",
       "bytes": 4443177
     },
     {
@@ -102,12 +102,12 @@
     },
     {
       "path": "native/Cargo.lock",
-      "sha256": "8cbb83a6c88b1e3e7c59102fdd7aa631f945773500718a455aae7ec26294d62b",
+      "sha256": "d34c7bf862bb3d6281b243c7690b118a8d8cc81435c36429b407ac4583cf379d",
       "bytes": 120448
     },
     {
       "path": "native/Cargo.toml",
-      "sha256": "307837b97860035113e89926aa07ab93026cf3e368e3515ae0f054a58e574676",
+      "sha256": "0f5a16d468e0056aabbc4985b9f88caa713ef432717280594a19d5df5c94d250",
       "bytes": 952
     },
     {
@@ -122,13 +122,13 @@
     },
     {
       "path": "native/src/api.rs",
-      "sha256": "55f51c2f8ebc4466d0cbcf3b9314cb492ca16fe8560723bcf3405df3656ae9fc",
-      "bytes": 58180
+      "sha256": "76dfb0b19092014841d57da163c6c02dc76c484332bfce4daa862493d5291808",
+      "bytes": 79772
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "3e5b8c423482ee829142a4d65c7029ae71877a1f8772a637bdee55ee1f7d1e1d",
-      "bytes": 110655
+      "sha256": "c730ea44872e347ef82ee1007bc2ef280369fa8892d5c15c578ea4fb60e9f9a4",
+      "bytes": 112618
     },
     {
       "path": "native/src/boundary.rs",
@@ -167,8 +167,8 @@
     },
     {
       "path": "native/src/workspace.rs",
-      "sha256": "5cb437953050300eb5f98a334e892ee044689c428825aed575188de5cbac6cfe",
-      "bytes": 20679
+      "sha256": "c2ea7fff62085295d4ce91c233d64ee04f06a4b3dff55064d127cf54b0b93193",
+      "bytes": 26648
     },
     {
       "path": "src/.dockerignore",
@@ -347,7 +347,7 @@
     },
     {
       "path": "src/static/index.html",
-      "sha256": "1a16ae40e422812491f2f808623472ad444a229ffa158489c2889e1a76f80f46",
+      "sha256": "192adc9bb149286e63219d45bda37e20d6b9f856ee203fdb39af903520528de4",
       "bytes": 6119
     },
     {
@@ -487,7 +487,7 @@
     },
     {
       "path": "tools/first_run_test.py",
-      "sha256": "4d09a55fe23d6c4d2062b531bb51944bf9a625d95b4f25025107c628316d6440",
+      "sha256": "cbed1051880ac15bb60845f99aa0174ab92206b8ae524ad6c7da9098aa7c2e8b",
       "bytes": 22183
     },
     {

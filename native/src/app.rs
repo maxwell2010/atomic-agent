@@ -708,6 +708,7 @@ impl CandyApp {
                 .add_sized(
                     [width, 40.0],
                     egui::Button::new(&c.title)
+                        .corner_radius(12)
                         .selected(c.id == self.state.active)
                         .truncate(),
                 )
@@ -803,6 +804,7 @@ impl CandyApp {
                                     Color32::from_rgb(228, 230, 232)
                                 }))
                                 .id_salt(("project", &p))
+                                .show_background(true)
                                 .default_open(selected)
                                 .open(if term.is_empty() { None } else { Some(true) })
                                 .show(ui, |ui| {
@@ -1646,14 +1648,36 @@ fn configure_theme(ctx: &egui::Context) {
     style.visuals.window_fill = Color32::from_rgb(31, 33, 35);
     style.visuals.extreme_bg_color = Color32::from_rgb(32, 34, 36);
     style.visuals.override_text_color = Some(Color32::from_rgb(228, 230, 232));
+    // One shape language for buttons, ComboBox/menu rows, editors and list items.
+    // Paint-only changes retain the tested 40-point hit targets and compact bounds.
+    for widget in [
+        &mut style.visuals.widgets.noninteractive,
+        &mut style.visuals.widgets.inactive,
+        &mut style.visuals.widgets.hovered,
+        &mut style.visuals.widgets.active,
+        &mut style.visuals.widgets.open,
+    ] {
+        widget.corner_radius = egui::CornerRadius::same(12);
+        widget.expansion = 0.0;
+    }
+    style.visuals.window_corner_radius = egui::CornerRadius::same(16);
+    style.visuals.menu_corner_radius = egui::CornerRadius::same(14);
+    style.visuals.window_stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(57, 64, 64));
     style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(43, 46, 49);
-    style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(43, 46, 49);
-    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_gray(65));
-    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(55, 60, 63);
-    style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(55, 60, 63);
+    style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(35, 40, 42);
+    style.visuals.widgets.inactive.bg_stroke =
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(57, 64, 65));
+    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(48, 65, 60);
+    style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(48, 65, 60);
+    style.visuals.widgets.hovered.bg_stroke =
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(85, 125, 108));
     style.visuals.widgets.active.bg_fill = Color32::from_rgb(56, 67, 65);
     style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(56, 67, 65);
     style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_gray(115));
+    style.visuals.widgets.open.bg_fill = Color32::from_rgb(42, 58, 52);
+    style.visuals.widgets.open.weak_bg_fill = Color32::from_rgb(42, 58, 52);
+    style.visuals.widgets.open.bg_stroke =
+        egui::Stroke::new(1.0_f32, Color32::from_rgb(85, 125, 108));
     style.visuals.selection.bg_fill = Color32::from_rgb(46, 66, 61);
     style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, Color32::from_rgb(138, 208, 183));
     style
@@ -1690,6 +1714,24 @@ mod theme_tests {
             assert!(style.visuals.widgets.inactive.bg_fill.r() < 80);
             assert!(style.visuals.extreme_bg_color.r() < 80);
             assert!(style.spacing.item_spacing.x >= 10.0);
+            assert_eq!(
+                style.visuals.widgets.inactive.corner_radius,
+                egui::CornerRadius::same(12)
+            );
+            assert_eq!(
+                style.visuals.widgets.hovered.corner_radius,
+                egui::CornerRadius::same(12)
+            );
+            assert_eq!(
+                style.visuals.widgets.open.corner_radius,
+                egui::CornerRadius::same(12)
+            );
+            assert!(style.visuals.menu_corner_radius.nw >= 12);
+            assert!(style.visuals.window_corner_radius.nw >= 12);
+            assert_ne!(
+                style.visuals.widgets.inactive.weak_bg_fill,
+                style.visuals.widgets.hovered.weak_bg_fill
+            );
         });
     }
 }

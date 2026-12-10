@@ -603,6 +603,8 @@ pub fn run_project(config: &Config, payload: Value, cancel: &AtomicBool) -> Resu
 #[derive(Default)]
 struct ToolLedger {
     lines: Vec<String>,
+    verified_actions: Vec<String>,
+    verified_targets: Vec<(String, String)>,
     file_changes: usize,
     reads: usize,
     runs: usize,
@@ -664,9 +666,15 @@ impl ToolLedger {
                 "filesystem"
                     if matches!(action, "write" | "mkdir" | "delete")
                         && result.get("applied").and_then(Value::as_bool) == Some(true)
+                        && result.get("verified").and_then(Value::as_bool) == Some(true)
                         && result.get("action").and_then(Value::as_str) == Some(action)
                         && result.get("path").and_then(Value::as_str).is_some() =>
                 {
+                    self.verified_actions.push(action.to_owned());
+                    self.verified_targets.push((
+                        action.to_owned(),
+                        result["path"].as_str().unwrap().to_owned(),
+                    ));
                     self.file_changes += 1;
                     "изменение подтверждено инструментом".into()
                 }
@@ -677,6 +685,10 @@ impl ToolLedger {
                             && result.get("entries").and_then(Value::as_array).is_some()) =>
                 {
                     self.reads += 1;
+                    if let Some(path) = result.get("path").and_then(Value::as_str) {
+                        self.verified_targets
+                            .push((action.to_owned(), path.to_owned()));
+                    }
                     "чтение подтверждено инструментом".into()
                 }
                 "run_project"
@@ -757,6 +769,223 @@ impl ToolLedger {
         )
     }
 }
+fn model_history(text: &str) -> &str {
+    if text.starts_with("**Журнал инструментов Candy**\n\n")
+        || text
+            .starts_with("**Проверка действий Candy:** в этом сообщении инструменты не вызывались.")
+    {
+        if let Some((_, body)) =
+            text.split_once("\n\n---\n\n**Ответ модели (может содержать неточности):**\n\n")
+        {
+            return body;
+        }
+    }
+    text
+}
+// Intent only schedules a bounded protocol retry. It never supplies tool parameters,
+// authorizes an operation or derives permissions from model/page/history text.
+fn explicit_relative_target(dialog: &Dialog) -> Option<String> {
+    let original = &dialog
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")?
+        .content;
+    let text = original
+        .split("```")
+        .enumerate()
+        .filter(|(i, _)| i % 2 == 0)
+        .map(|(_, s)| s)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut candidates = Vec::new();
+    let mut token = String::new();
+    let mut quote = None;
+    for c in text.chars() {
+        if let Some(q) = quote {
+            if c == q {
+                candidates.push(std::mem::take(&mut token));
+                quote = None;
+            } else {
+                token.push(c);
+            }
+        } else if ['`', '"', '\''].contains(&c) && token.is_empty() {
+            quote = Some(c);
+        } else if c.is_whitespace() {
+            if !token.is_empty() {
+                candidates.push(std::mem::take(&mut token));
+            }
+        } else {
+            token.push(c);
+        }
+    }
+    if !token.is_empty() {
+        candidates.push(token);
+    }
+    let mut found = Vec::new();
+    for raw in candidates {
+        let value = raw.trim_matches(|c: char| "\"'(),;.!?".contains(c));
+        if value.is_empty()
+            || value.starts_with('/')
+            || value.contains([':', '\\'])
+            || value
+                .split('/')
+                .any(|p| p.is_empty() || matches!(p, "." | ".."))
+        {
+            continue;
+        }
+        if (value.contains('/')
+            || [".txt", ".md", ".py", ".js", ".ts", ".json"]
+                .iter()
+                .any(|ext| value.ends_with(ext)))
+            && !found.contains(&value.to_owned())
+        {
+            found.push(value.to_owned());
+        }
+    }
+    let full = found
+        .iter()
+        .filter(|p| p.contains('/'))
+        .cloned()
+        .collect::<Vec<_>>();
+    found.retain(|p| p.contains('/') || !full.iter().any(|f| f.ends_with(&format!("/{}", p))));
+    if found.len() == 1 {
+        found.pop()
+    } else {
+        None
+    }
+}
+fn expected_filesystem_actions(dialog: &Dialog) -> Vec<&'static str> {
+    let original = dialog
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.trim())
+        .unwrap_or("");
+    let prose = original
+        .split("```")
+        .enumerate()
+        .filter(|(i, _)| i % 2 == 0)
+        .map(|(_, s)| s)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let lower = prose.to_lowercase();
+    if [
+        "как ",
+        "how ",
+        "объясни",
+        "покажи, как",
+        "покажи как",
+        "расскажи как",
+        "расскажи, как",
+        "пример",
+        "example",
+        ">",
+        "\"",
+        "'",
+    ]
+    .iter()
+    .any(|s| lower.starts_with(s))
+    {
+        return vec![];
+    }
+    if !lower.contains("filesystem")
+        && !lower.contains("файл")
+        && !lower.contains("папк")
+        && !lower.contains("file")
+        && !lower.contains("folder")
+    {
+        return vec![];
+    }
+    let mut expected = Vec::new();
+    for clause in lower.split(['\n', ';', '!', '?']) {
+        let plain = clause
+            .split('`')
+            .enumerate()
+            .filter(|(i, _)| i % 2 == 0)
+            .map(|(_, s)| s)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let plain = plain
+            .split('"')
+            .enumerate()
+            .filter(|(i, _)| i % 2 == 0)
+            .map(|(_, s)| s)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let words: Vec<&str> = plain
+            .split(|c: char| !c.is_alphabetic())
+            .filter(|s| !s.is_empty())
+            .collect();
+        for (i, word) in words.iter().enumerate() {
+            if (words[i.saturating_sub(3)..i]
+                .iter()
+                .any(|w| ["не", "not"].contains(w)))
+                || (i >= 2 && words[i - 2] == "don" && words[i - 1] == "t")
+            {
+                continue;
+            }
+            let actions: &[&str] = if ["создай", "создать", "создайте", "create"].contains(word)
+            {
+                if plain.contains("папк") || plain.contains("каталог") || plain.contains("folder")
+                {
+                    if plain.contains("файл") || plain.contains("file ") {
+                        &["mkdir", "write"]
+                    } else {
+                        &["mkdir"]
+                    }
+                } else {
+                    &["write"]
+                }
+            } else if [
+                "измени",
+                "изменить",
+                "обнови",
+                "обновить",
+                "запиши",
+                "записать",
+                "write",
+                "edit",
+                "update",
+            ]
+            .contains(word)
+            {
+                &["write"]
+            } else if ["удали", "удалить", "удалите", "delete", "remove"].contains(word)
+            {
+                &["delete"]
+            } else if [
+                "проверь",
+                "проверить",
+                "прочитай",
+                "прочитать",
+                "read",
+                "check",
+            ]
+            .contains(word)
+            {
+                if plain.contains("список")
+                    || plain.contains("filesystem list")
+                    || (plain.contains("папк") && !plain.contains("файл"))
+                {
+                    &["list"]
+                } else {
+                    &["read"]
+                }
+            } else {
+                &[]
+            };
+            for action in actions {
+                if !expected.contains(action) {
+                    expected.push(*action);
+                }
+            }
+        }
+    }
+    expected
+}
+
 pub fn chat(
     config: Config,
     prefs: Preferences,
@@ -785,18 +1014,36 @@ pub fn chat(
         if !["user", "assistant"].contains(&m.role.as_str()) {
             return Err("Недопустимая роль сообщения".into());
         }
-        messages.push(json!({"role":m.role,"content":m.content}));
+        let content = if m.role == "assistant" {
+            model_history(&m.content)
+        } else {
+            &m.content
+        };
+        messages.push(json!({"role":m.role,"content":content}));
     }
     let http = client()?;
     let mut text = String::new();
     let mut ledger = ToolLedger::default();
     let mut note = None;
+    let expected = expected_filesystem_actions(&dialog);
+    let target = explicit_relative_target(&dialog);
+    let mut retries = 0;
+    let mut final_proof: Option<Value> = None;
+    let mut force_filesystem = false;
     let outcome = (|| -> Result<(), String> {
         for step in 0..8 {
             cancelled(&cancel)?;
             let _ = progress.send(format!("Шаг {}: запрос к модели", step + 1));
-            let body = json!({"model":config.model,"messages":messages,"tools":tools(),"tool_choice":"auto","temperature":config.temperature,"max_tokens":config.max_tokens,"stream":false});
-            let response = provider_json(&http, &config, "chat/completions", Some(&body))?;
+            let forced_for_response = force_filesystem;
+            let body = json!({"model":config.model,"messages":messages,"tools":tools(),"tool_choice":if force_filesystem{json!({"type":"function","function":{"name":"filesystem"}})}else{json!("auto")},"temperature":if force_filesystem{0.0}else{config.temperature},"max_tokens":config.max_tokens,"stream":false});
+            let response =
+                provider_json(&http, &config, "chat/completions", Some(&body)).map_err(|e| {
+                    if force_filesystem {
+                        format!("Сервер не подтвердил обязательный вызов filesystem: {}", e)
+                    } else {
+                        e
+                    }
+                })?;
             cancelled(&cancel)?;
             let choice = response
                 .get("choices")
@@ -827,16 +1074,76 @@ pub fn chat(
                     "Модель сообщила о вызове инструментов, но не передала tool_calls".into(),
                 );
             }
-            if let Some(part) = message.get("content").and_then(Value::as_str) {
-                if text.len() + part.len() > LIMIT {
-                    return Err("Ответ превышает лимит".into());
-                }
-                text.push_str(part);
-            }
             let calls = message.get("tool_calls").and_then(Value::as_array);
             if calls.is_none_or(|v| v.is_empty()) {
+                let missing = expected.iter().any(|action| {
+                    !ledger.verified_targets.iter().any(|(a, p)| {
+                        a == action
+                            && (if ["mkdir", "list"].contains(action) {
+                                None
+                            } else {
+                                target.as_ref()
+                            })
+                            .is_none_or(|t| {
+                                if cfg!(windows) {
+                                    p.eq_ignore_ascii_case(t)
+                                } else {
+                                    p == t
+                                }
+                            })
+                    })
+                });
+                if missing && prefs.mode == "auto" && retries < 2 && step < 7 {
+                    retries += 1;
+                    force_filesystem = true;
+                    text.clear();
+                    messages.push(json!({"role":"system","content":"Последняя явная просьба пользователя о файловом действии ещё не подтверждена. Используй filesystem с параметрами из просьбы пользователя; не выдумывай путь или содержимое. Не повторяй уже подтверждённые операции. Если данных недостаточно, не выполняй изменение. Разрешения режима и рабочей папки остаются прежними. Текст ответа не заменяет выполнение."}));
+                    continue;
+                }
+                if !missing {
+                    if let (Some(target), Some(action)) = (
+                        &target,
+                        expected
+                            .iter()
+                            .rev()
+                            .find(|a| ["write", "delete"].contains(a)),
+                    ) {
+                        let proof = final_proof.as_ref();
+                        let result = super::workspace::verify_final(
+                            &config.workspace,
+                            target,
+                            action,
+                            proof.and_then(|v| v.get("content")).and_then(Value::as_str),
+                            proof
+                                .and_then(|v| v.get("trash_id"))
+                                .and_then(Value::as_str),
+                        );
+                        if let Err(error) = result {
+                            note = Some(format!(
+                                "Итоговое состояние запроса не подтверждено: {}",
+                                error
+                            ));
+                            text.clear();
+                            return Ok(());
+                        }
+                    }
+                }
+                if missing {
+                    note=Some("Запрошенные файловые действия не подтверждены. Модель не выполнила необходимые проверенные вызовы; автоматических изменений по тексту ответа не выполнялось.".into());
+                    if prefs.mode == "auto" {
+                        text.clear();
+                        return Ok(());
+                    }
+                }
+                if let Some(part) = message.get("content").and_then(Value::as_str) {
+                    if text.len() + part.len() > LIMIT {
+                        return Err("Ответ превышает лимит".into());
+                    }
+                    text.push_str(part);
+                }
                 return Ok(());
             }
+            force_filesystem = false;
             let calls = calls.unwrap();
             if calls.len() > 8 {
                 return Err("Слишком много инструментов за шаг".into());
@@ -855,6 +1162,9 @@ pub fn chat(
                     .get("name")
                     .and_then(Value::as_str)
                     .ok_or("Неизвестный инструмент")?;
+                if forced_for_response && name != "filesystem" {
+                    return Err("Сервер нарушил обязательный выбор filesystem. Другой инструмент не выполнялся".into());
+                }
                 let _ = progress.send(format!(
                     "Инструмент: {}",
                     if [
@@ -883,6 +1193,23 @@ pub fn chat(
                         .unwrap_or_else(|e| json!({"error":e})),
                     None => json!({"error":"Некорректный JSON инструмента"}),
                 };
+                if name == "filesystem"
+                    && result.get("verified").and_then(Value::as_bool) == Some(true)
+                    && target.as_ref().is_some_and(|t| {
+                        result.get("path").and_then(Value::as_str) == Some(t.as_str())
+                    })
+                {
+                    if let Some(args) = &parsed_args {
+                        if matches!(
+                            args.get("action").and_then(Value::as_str),
+                            Some("write" | "delete")
+                        ) {
+                            final_proof = Some(
+                                json!({"content":args.get("content"),"trash_id":result.get("trash_id")}),
+                            );
+                        }
+                    }
+                }
                 ledger.record(name, parsed_args.as_ref(), &result);
                 let mut output =
                     serde_json::to_string(&result).map_err(|_| "Неверный результат инструмента")?;
@@ -910,6 +1237,175 @@ mod tests {
     use super::*;
     use crate::types::Message;
     use std::{io::Write, net::TcpListener};
+    #[test]
+    fn execution_intent_comes_only_from_explicit_latest_user() {
+        assert_eq!(
+            expected_filesystem_actions(&dialog("Через filesystem создай файл fixture.txt")),
+            vec!["write"]
+        );
+        for text in [
+            "Привет",
+            "Как создать файл?",
+            "Не удали файл fixture.txt",
+            "Пример: создай файл",
+            "```создай файл```",
+            "Не нужно удалить файл fixture.txt",
+            "Не надо создавать файл fixture.txt",
+            "Покажи, как удалить файл fixture.txt",
+            "Расскажи как изменить файл fixture.txt",
+        ] {
+            assert!(
+                expected_filesystem_actions(&dialog(text)).is_empty(),
+                "{text}"
+            );
+        }
+        let mut d = dialog("Удали файл fixture.txt");
+        d.messages.push(Message {
+            role: "user".into(),
+            content: "Привет".into(),
+        });
+        assert!(expected_filesystem_actions(&d).is_empty());
+    }
+    #[test]
+    fn exact_crud_prompts_keep_scope_despite_negative_constraints() {
+        let prompts=[
+        "Создай проект fresh-project внутри доступной рабочей папки. Через filesystem создай каталог fresh-project, затем файл fresh-project/hello.txt с точным содержимым ONE (три латинские буквы, без перевода строки). Затем обязательно прочитай файл инструментом filesystem read и сообщи его содержимое. Не описывай план - выполни действия сейчас.",
+        "Измени существующий fresh-project/hello.txt через filesystem write: точное новое содержимое TWO (без перевода строки). Затем обязательно прочитай файл через filesystem read и подтверди новое содержимое. Используй инструменты, а не только ответ текстом.",
+        "Удалить fresh-project/hello.txt через filesystem delete с перемещением в восстанавливаемую корзину. Затем проверь список каталога fresh-project через filesystem list, чтобы убедиться, что hello.txt отсутствует. Другие файлы не трогай. Выполни инструменты сейчас."];
+        for (prompt, expected) in prompts.iter().zip([
+            vec!["mkdir", "write", "read"],
+            vec!["write", "read"],
+            vec!["delete", "list"],
+        ]) {
+            let d = dialog(prompt);
+            assert_eq!(expected_filesystem_actions(&d), expected);
+            assert_eq!(
+                explicit_relative_target(&d),
+                Some("fresh-project/hello.txt".into())
+            );
+        }
+        assert_eq!(
+            expected_filesystem_actions(&dialog(
+                "Создай файл `main.py` с содержимым:\n```python\nprint('hello')\n```"
+            )),
+            vec!["write"]
+        );
+        assert!(expected_filesystem_actions(&dialog(
+            "Поясни фразу \"удали файл hello.txt\" без выполнения"
+        ))
+        .is_empty());
+    }
+    #[test]
+    fn omitted_action_calls_retry_twice_then_fail_without_fake_completion() {
+        let response_body = json!({"choices":[{"message":{"content":"Готово, файл удалён"}}]});
+        let (address, server) = mock(vec![
+            response(json!({"data":[{"id":"safe-model"}]})),
+            response(response_body.clone()),
+            response(response_body.clone()),
+            response(response_body),
+        ]);
+        let (tx, _) = mpsc::channel();
+        let answer = chat(
+            config(&address),
+            Preferences::default(),
+            dialog("Через filesystem удали файл fixture.txt"),
+            Arc::new(AtomicBool::new(false)),
+            tx,
+        )
+        .unwrap();
+        assert!(answer.contains("действия не подтверждены"));
+        assert!(!answer.contains("Готово, файл удалён"));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 4);
+        let retry: Value =
+            serde_json::from_str(requests[2].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(retry["tool_choice"]["function"]["name"], "filesystem");
+        assert_eq!(retry["temperature"], 0.0);
+    }
+    #[test]
+    fn presentation_history_is_not_replayed_as_tool_evidence() {
+        let original="**Журнал инструментов Candy**\n\nold evidence\n\n---\n\n**Ответ модели (может содержать неточности):**\n\nmodel text";
+        assert_eq!(model_history(original), "model text");
+        assert_eq!(
+            model_history("Quote: **Журнал инструментов Candy**"),
+            "Quote: **Журнал инструментов Candy**"
+        );
+    }
+    #[test]
+    fn corrective_named_choice_cannot_execute_another_tool() {
+        let (address, server) = mock(vec![
+            response(json!({"data":[{"id":"safe-model"}]})),
+            response(json!({"choices":[{"message":{"content":"готово"}}]})),
+            response(
+                json!({"choices":[{"message":{"content":null,"tool_calls":[{"id":"wrong1","function":{"name":"run_project","arguments":"{\"runtime\":\"python\",\"task\":\"script\"}"}}]}}]}),
+            ),
+        ]);
+        let (tx, _) = mpsc::channel();
+        let error = chat(
+            config(&address),
+            Preferences::default(),
+            dialog("Через filesystem создай файл fixture.txt"),
+            Arc::new(AtomicBool::new(false)),
+            tx,
+        )
+        .unwrap_err();
+        assert!(error.contains("Другой инструмент не выполнялся"));
+        assert_eq!(server.join().unwrap().len(), 3);
+    }
+    #[test]
+    fn applied_without_independent_verification_never_counts() {
+        let mut ledger = ToolLedger::default();
+        for verified in [Value::Null, json!(false)] {
+            ledger.record(
+                "filesystem",
+                Some(&json!({"action":"write"})),
+                &json!({"action":"write","path":"fixture.txt","applied":true,"verified":verified}),
+            );
+        }
+        assert_eq!(ledger.file_changes, 0);
+        assert_eq!(ledger.errors, 2);
+        assert!(ledger.verified_targets.is_empty());
+        assert_eq!(
+            explicit_relative_target(&dialog("Создай файл `fresh-project/hello.txt`")),
+            Some("fresh-project/hello.txt".into())
+        );
+        assert_eq!(
+            explicit_relative_target(&dialog("Создай файл \"новый файл.txt\"")),
+            Some("новый файл.txt".into())
+        );
+    }
+    #[test]
+    fn omitted_call_is_repaired_once_and_real_write_is_verified() {
+        let root = std::env::temp_dir().join(format!("candy-api-retry-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let (address, server) = mock(vec![
+            response(json!({"data":[{"id":"safe-model"}]})),
+            response(json!({"choices":[{"message":{"content":"Непроверенное обещание"}}]})),
+            response(
+                json!({"choices":[{"message":{"content":null,"tool_calls":[{"id":"write1","type":"function","function":{"name":"filesystem","arguments":"{\"action\":\"write\",\"path\":\"fixture.txt\",\"content\":\"verified body\"}"}}]}}]}),
+            ),
+            response(json!({"choices":[{"message":{"content":"Проверено"}}]})),
+        ]);
+        let mut c = config(&address);
+        c.workspace = root.to_str().unwrap().into();
+        let (tx, _) = mpsc::channel();
+        let answer = chat(
+            c,
+            Preferences::default(),
+            dialog("Через filesystem создай файл fixture.txt"),
+            Arc::new(AtomicBool::new(false)),
+            tx,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("fixture.txt")).unwrap(),
+            "verified body"
+        );
+        assert!(answer.contains("Подтверждённые изменения файлов: 1"));
+        assert!(!answer.contains("Непроверенное обещание"));
+        assert_eq!(server.join().unwrap().len(), 4);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     // Only ephemeral loopback listeners; no external provider, Docker or user files.
     fn mock(replies: Vec<(u16, String)>) -> (String, thread::JoinHandle<Vec<String>>) {
@@ -1179,7 +1675,7 @@ mod tests {
         let answer = chat(
             config(&address),
             Preferences::default(),
-            dialog("delete the requested file"),
+            dialog("What happened to the file?"),
             Arc::new(AtomicBool::new(false)),
             tx,
         )
@@ -1213,7 +1709,7 @@ mod tests {
         ledger.record(
             "filesystem",
             Some(&json!({"action":"delete"})),
-            &json!({"action":"delete","path":"fixture.txt","applied":true}),
+            &json!({"action":"delete","path":"fixture.txt","applied":true,"verified":true}),
         );
         assert_eq!(ledger.file_changes, 1);
         ledger.record("run_project", None, &json!({"done":true,"exit_code":1}));

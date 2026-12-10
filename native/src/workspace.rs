@@ -343,6 +343,42 @@ pub fn projects(root: &str) -> Result<Vec<String>, String> {
     Ok(projects)
 }
 
+fn verify_write(path: &Path, expected: &str) -> Result<(), String> {
+    if read_file(path)? != expected {
+        return Err("Запись могла произойти, но проверка содержимого не пройдена".into());
+    }
+    Ok(())
+}
+fn verify_directory(path: &Path) -> Result<(), String> {
+    check_chain(path)?;
+    let m = fs::symlink_metadata(path).map_err(failure)?;
+    if !m.is_dir() || linked(&m) {
+        return Err("Создание папки не подтверждено проверкой".into());
+    }
+    let _ = fs::read_dir(path).map_err(failure)?;
+    Ok(())
+}
+fn verify_recovery(source: &Path, target: &Path, before: &fs::Metadata) -> Result<(), String> {
+    match fs::symlink_metadata(source) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        _ => {
+            return Err(
+                "Перемещение могло произойти, но отсутствие исходного пути не подтверждено".into(),
+            )
+        }
+    }
+    check_chain(target)?;
+    let recovered = fs::symlink_metadata(target).map_err(failure)?;
+    if linked(&recovered)
+        || before.is_dir() != recovered.is_dir()
+        || before.is_file() != recovered.is_file()
+        || before.len() != recovered.len()
+        || before.modified().ok() != recovered.modified().ok()
+    {
+        return Err("Проверка восстановимой копии в корзине не пройдена".into());
+    }
+    Ok(())
+}
 pub fn tool(root: &str, args: &Value) -> Result<Value, String> {
     let object = args.as_object().ok_or("Нужен объект аргументов")?;
     let action = object
@@ -395,12 +431,22 @@ pub fn tool(root: &str, args: &Value) -> Result<Value, String> {
                 .and_then(Value::as_str)
                 .ok_or("Нужен текст для записи")?;
             write_atomic(&root, relative, content)?;
-            Ok(json!({"action":action,"path":relative,"applied":true}))
+            verify_write(&path, content).map_err(|e| {
+                format!("Изменение могло произойти, но проверка не пройдена: {}", e)
+            })?;
+            Ok(
+                json!({"action":action,"path":relative,"applied":true,"verified":true,"verification":"exact content read after write"}),
+            )
         }
         "mkdir" => {
             resolve(&root, relative, false)?;
             fs::create_dir(&path).map_err(failure)?;
-            Ok(json!({"action":action,"path":relative,"applied":true}))
+            verify_directory(&path).map_err(|e| {
+                format!("Изменение могло произойти, но проверка не пройдена: {}", e)
+            })?;
+            Ok(
+                json!({"action":action,"path":relative,"applied":true,"verified":true,"verification":"directory metadata and readable listing"}),
+            )
         }
         "delete" => {
             let meta = fs::symlink_metadata(&path).map_err(failure)?;
@@ -420,15 +466,97 @@ pub fn tool(root: &str, args: &Value) -> Result<Value, String> {
             resolve(&root, relative, false)?;
             check_chain(&trash)?;
             fs::rename(&path, &target).map_err(failure)?;
-            Ok(json!({"action":action,"path":relative,"applied":true,"trash_id":id}))
+            verify_recovery(&path, &target, &meta).map_err(|e| {
+                format!("Изменение могло произойти, но проверка не пройдена: {}", e)
+            })?;
+            Ok(
+                json!({"action":action,"path":relative,"applied":true,"verified":true,"trash_id":id,"verification":"source absent; recovery target metadata checked"}),
+            )
         }
         _ => Err("Неизвестное файловое действие".into()),
+    }
+}
+/// Fresh read-only completion check; no historical mutation result is reused as proof.
+pub fn verify_final(
+    root: &str,
+    relative: &str,
+    action: &str,
+    content: Option<&str>,
+    trash_id: Option<&str>,
+) -> Result<(), String> {
+    let root = scope(root)?;
+    let path = resolve(&root, relative, false)?;
+    match action {
+        "write" => verify_write(
+            &path,
+            content.ok_or("Нет проверенного содержимого для итоговой сверки")?,
+        ),
+        "delete" => {
+            match fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                _ => {
+                    return Err(
+                        "Удалённый путь снова существует или отсутствие не подтверждено".into(),
+                    )
+                }
+            }
+            let id = trash_id.ok_or("Не подтверждена восстанавливаемая копия")?;
+            Uuid::parse_str(id).map_err(|_| "Неверная запись восстановления")?;
+            let recovered = root.join(TRASH).join(id);
+            check_chain(&recovered)?;
+            let meta = fs::symlink_metadata(recovered).map_err(failure)?;
+            if linked(&meta) || (!meta.is_file() && !meta.is_dir()) {
+                return Err("Восстанавливаемая копия недоступна".into());
+            }
+            Ok(())
+        }
+        _ => Err("Неизвестная итоговая проверка".into()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn postconditions_detect_incorrect_content_and_missing_recovery() {
+        let f = Fixture::new();
+        let path = f.0.join("fixture.txt");
+        fs::write(&path, b"actual").unwrap();
+        assert!(verify_write(&path, "expected").is_err());
+        assert!(verify_directory(&path).is_err());
+        let before = fs::metadata(&path).unwrap();
+        assert!(verify_recovery(&path, &f.0.join("absent"), &before).is_err());
+        let written = tool(
+            f.root(),
+            &json!({"action":"write","path":"fixture.txt","content":"verified"}),
+        )
+        .unwrap();
+        assert_eq!(written["verified"], true);
+        let deleted = tool(f.root(), &json!({"action":"delete","path":"fixture.txt"})).unwrap();
+        assert_eq!(deleted["verified"], true);
+        assert!(!path.exists());
+        assert_eq!(
+            fs::read(f.0.join(TRASH).join(deleted["trash_id"].as_str().unwrap())).unwrap(),
+            b"verified"
+        );
+    }
+    #[test]
+    fn final_checks_reject_stale_success_after_later_changes() {
+        let f = Fixture::new();
+        tool(
+            f.root(),
+            &json!({"action":"write","path":"fixture.txt","content":"ONE"}),
+        )
+        .unwrap();
+        assert!(verify_final(f.root(), "fixture.txt", "write", Some("ONE"), None).is_ok());
+        fs::write(f.0.join("fixture.txt"), b"TWO").unwrap();
+        assert!(verify_final(f.root(), "fixture.txt", "write", Some("ONE"), None).is_err());
+        let deleted = tool(f.root(), &json!({"action":"delete","path":"fixture.txt"})).unwrap();
+        let id = deleted["trash_id"].as_str().unwrap();
+        assert!(verify_final(f.root(), "fixture.txt", "delete", None, Some(id)).is_ok());
+        fs::write(f.0.join("fixture.txt"), b"recreated").unwrap();
+        assert!(verify_final(f.root(), "fixture.txt", "delete", None, Some(id)).is_err());
+    }
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
