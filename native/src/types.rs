@@ -74,6 +74,8 @@ impl Default for Config {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    #[serde(default, deserialize_with = "crate::task::deserialize_checkpoints")]
+    pub tasks: std::collections::BTreeMap<String, crate::task::TaskCheckpoint>,
     pub version: u32,
     pub chats: Vec<Dialog>,
     pub active: String,
@@ -87,6 +89,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             version: 1,
+            tasks: std::collections::BTreeMap::new(),
             chats: vec![],
             active: String::new(),
             snapshots: vec![],

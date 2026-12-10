@@ -1,4 +1,9 @@
-use crate::{api, services, state, types::*, updater, workspace};
+use crate::{
+    api, services, state,
+    task::{self, TaskCheckpoint, TaskStatus},
+    types::*,
+    updater, workspace,
+};
 use eframe::egui::{self, Color32, RichText};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use serde_json::{json, Value};
@@ -31,6 +36,7 @@ fn measured(key: &str, response: egui::Response) -> egui::Response {
 // No permissions or authenticity decisions are derived from this parsing.
 struct EvidenceView<'a> {
     evidence: &'a str,
+    note: Option<&'a str>,
     model: &'a str,
     summary: String,
     warning: bool,
@@ -39,6 +45,10 @@ fn evidence_view(text: &str) -> Option<EvidenceView<'_>> {
     const DELIMITER: &str = "\n\n---\n\n**Ответ модели (может содержать неточности):**\n\n";
     const NO_TOOLS:&str="**Проверка действий Candy:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.";
     let (evidence, model) = text.split_once(DELIMITER)?;
+    let (journal, note) = evidence
+        .split_once("\n\n**Сообщение приложения:** ")
+        .map(|(a, b)| (a, Some(b)))
+        .unwrap_or((evidence, None));
     if evidence.starts_with(NO_TOOLS) {
         let suffix = evidence.strip_prefix(NO_TOOLS)?;
         if !suffix.is_empty() && !suffix.starts_with("\n\n**Сообщение приложения:** ")
@@ -47,7 +57,8 @@ fn evidence_view(text: &str) -> Option<EvidenceView<'_>> {
         }
         let warning = evidence.contains("**Сообщение приложения:**");
         return Some(EvidenceView {
-            evidence,
+            evidence: journal,
+            note,
             model,
             summary: if warning {
                 "Без действий · есть предупреждение".into()
@@ -72,24 +83,63 @@ fn evidence_view(text: &str) -> Option<EvidenceView<'_>> {
         parse(reads)?,
         parse(errors.strip_suffix('.')?)?,
     );
-    let note = evidence.contains("**Сообщение приложения:**");
-    let warning = errors > 0 || note;
+    let has_note = note.is_some();
+    let warning = errors > 0 || has_note;
     let mut summary = format!("Действия · операций: {}", files + runs + reads);
     if errors > 0 {
         summary.push_str(&format!(" · Ошибки: {}", errors));
-    } else if note {
+    } else if has_note {
         summary.push_str(" · есть предупреждение");
     }
     Some(EvidenceView {
-        evidence,
+        evidence: journal,
+        note,
         model,
         summary,
         warning,
     })
 }
 
+fn app_note_text(text: &str) -> String {
+    let mut chars = text.chars().peekable();
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        if c == '\\'
+            && chars
+                .peek()
+                .is_some_and(|c| "\\`*_{}[]<>()#+-.!|>".contains(*c))
+        {
+            out.push(chars.next().unwrap());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn request_checkpoint(
+    state: &mut State,
+    dialog: &Dialog,
+    request: &str,
+) -> Option<Option<TaskCheckpoint>> {
+    let prior = if task::is_continuation(request) {
+        state
+            .tasks
+            .get(&dialog.id)
+            .filter(|t| t.bound_to(&state.config, dialog))
+            .cloned()
+    } else {
+        None
+    };
+    let initial = prior
+        .clone()
+        .or_else(|| TaskCheckpoint::new(&state.config, dialog))?;
+    state.tasks.insert(dialog.id.clone(), initial);
+    Some(prior)
+}
+
 enum Reply {
-    Chat(String, Result<String, String>),
+    Chat(String, Result<api::ChatOutcome, String>),
     Tool(Result<Value, String>),
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -125,6 +175,7 @@ pub struct CandyApp {
     cache: CommonMarkCache,
     rx: Option<mpsc::Receiver<Reply>>,
     logs_rx: Option<mpsc::Receiver<String>>,
+    checkpoint_rx: Option<(String, mpsc::Receiver<api::TaskUpdate>)>,
     cancel: Arc<AtomicBool>,
     settings: Config,
     profile_name: String,
@@ -204,6 +255,7 @@ impl CandyApp {
             cache: CommonMarkCache::default(),
             rx: None,
             logs_rx: None,
+            checkpoint_rx: None,
             cancel: Arc::new(AtomicBool::new(false)),
             settings,
             profile_name: String::new(),
@@ -340,6 +392,13 @@ impl CandyApp {
     fn persist_config(&mut self, config: Config) -> bool {
         let mut next = self.state.clone();
         next.config = config;
+        let dialogs = &next.chats;
+        next.tasks.retain(|id, checkpoint| {
+            dialogs
+                .iter()
+                .find(|d| &d.id == id)
+                .is_some_and(|d| checkpoint.bound_to(&next.config, d))
+        });
         match state::save(&self.data, &next) {
             Ok(()) => {
                 self.state = next;
@@ -361,6 +420,133 @@ impl CandyApp {
             self.notice =
                 "Файлы и сессии доступны. Сервер модели можно подключить позже в настройках".into();
         }
+    }
+    fn persist_checkpoint(&mut self, id: &str, checkpoint: TaskCheckpoint) -> bool {
+        let Some(dialog) = self.state.chats.iter().find(|c| c.id == id) else {
+            return false;
+        };
+        if !checkpoint.bound_to(&self.state.config, dialog) {
+            self.cancel.store(true, Ordering::Relaxed);
+            self.notice = "Контекст задачи изменился. Продолжение остановлено; выберите исходный проект или задайте новую цель".into();
+            return false;
+        }
+        let mut next = self.state.clone();
+        next.tasks.insert(id.to_owned(), checkpoint);
+        match state::save(&self.data, &next) {
+            Ok(()) => {
+                self.state = next;
+                true
+            }
+            Err(error) => {
+                self.cancel.store(true, Ordering::Relaxed);
+                self.notice = format!("Не удалось сохранить контрольную точку. Выполнение остановлено; проверьте доступ и свободное место перед продолжением. {error}");
+                false
+            }
+        }
+    }
+    fn receive_checkpoints(&mut self) {
+        let updates: Vec<_> = self
+            .checkpoint_rx
+            .as_ref()
+            .map(|(id, rx)| rx.try_iter().map(|t| (id.clone(), t)).collect())
+            .unwrap_or_default();
+        for (id, update) in updates {
+            let saved = self.persist_checkpoint(&id, update.task);
+            let _ = update.ack.send(if saved {
+                Ok(())
+            } else {
+                Err("Не удалось сохранить контрольную точку на диск".into())
+            });
+            if !saved {
+                break;
+            }
+        }
+    }
+    fn continue_task(&mut self) {
+        if self.rx.is_some() {
+            return;
+        }
+        let Some(dialog) = self.active() else {
+            return;
+        };
+        let Some(checkpoint) = self.state.tasks.get(&dialog.id) else {
+            return;
+        };
+        if !checkpoint.bound_to(&self.state.config, dialog) {
+            self.notice =
+                "Папка или исходная цель изменились. Возобновление этого контекста недоступно"
+                    .into();
+            return;
+        }
+        if !self.draft.trim().is_empty() {
+            self.notice =
+                "Черновик сохранён. Отправьте его или очистите перед продолжением прежней задачи"
+                    .into();
+            return;
+        }
+        self.draft = "Продолжай по задаче".into();
+        self.submit();
+    }
+    fn task_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(dialog) = self.active().cloned() else {
+            return;
+        };
+        let Some(checkpoint) = self.state.tasks.get(&dialog.id).cloned() else {
+            return;
+        };
+        let bound = checkpoint.bound_to(&self.state.config, &dialog);
+        let running = self.rx.is_some()
+            && self
+                .checkpoint_rx
+                .as_ref()
+                .is_some_and(|(id, _)| id == &dialog.id);
+        let label = match checkpoint.status {
+            TaskStatus::Running if running => "Выполняется",
+            TaskStatus::Running => "Прервана перезапуском",
+            TaskStatus::Paused => "Приостановлена",
+            TaskStatus::Blocked => "Нужно исправить причину",
+            TaskStatus::Review => "Требуется проверка",
+            TaskStatus::Cancelled => "Остановлена пользователем",
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!("Задача · {label}"))
+                    .small()
+                    .color(Color32::from_rgb(211, 173, 124)),
+            );
+            let resumable = !matches!(checkpoint.status, TaskStatus::Review);
+            if resumable
+                && measured(
+                    "task-continue",
+                    ui.add_enabled(self.rx.is_none() && bound, egui::Button::new("Продолжить")),
+                )
+                .clicked()
+            {
+                self.continue_task();
+            }
+        });
+        if !bound {
+            ui.add(egui::Label::new("Контекст папки или исходной цели изменился. Старые подтверждения не дают разрешения на действия").wrap());
+        }
+        if !checkpoint.phase.is_empty() {
+            ui.add(egui::Label::new(&checkpoint.phase).wrap());
+        }
+        if let Some(inflight) = &checkpoint.inflight {
+            ui.add(egui::Label::new(RichText::new(format!("Операция требует свежей проверки: {} · {}. Автоматический повтор не разрешён",inflight.action,inflight.target)).color(Color32::from_rgb(239,185,112))).wrap());
+        }
+        egui::CollapsingHeader::new("Цель и подтверждения задачи").id_salt((&dialog.id,"task-checkpoint")).default_open(false).show(ui,|ui| {
+            egui::ScrollArea::vertical().id_salt((&dialog.id,"task-checkpoint-details")).max_height(180.0).show(ui,|ui| {
+                if bound { if let Some(goal)=dialog.messages.get(checkpoint.request_index) { ui.label("Исходный запрос пользователя:"); ui.add(egui::Label::new(&goal.content).wrap()); } }
+                ui.add(egui::Label::new(checkpoint.safe_summary()).wrap());
+                ui.label("Записи отражают прошлые результаты инструментов. Файлы и разрешения проверяются заново при продолжении.");
+                for evidence in &checkpoint.evidence {
+                    ui.add(egui::Label::new(format!("{} · {} · {} · {}",evidence.tool,evidence.action,evidence.target,evidence.state)).wrap());
+                    if !evidence.detail.is_empty() { ui.add(egui::Label::new(&evidence.detail).wrap()); }
+                    if let Some(hash)=&evidence.sha256 { ui.add(egui::Label::new(format!("SHA256: {hash}")).wrap()); }
+                }
+            });
+        });
+        ui.separator();
     }
     fn submit(&mut self) {
         if self.rx.is_some() {
@@ -396,6 +582,11 @@ impl CandyApp {
             content: text,
         });
         let dialog = c.clone();
+        let Some(prior) = request_checkpoint(&mut next, &dialog, &self.draft) else {
+            self.notice =
+                "Не удалось связать задачу с исходным запросом и папкой. Укажите новую цель".into();
+            return;
+        };
         if let Err(e) = state::save(&self.data, &next) {
             self.notice = e;
             return;
@@ -406,19 +597,22 @@ impl CandyApp {
         let prefs = self.state.prefs.clone();
         let (tx, rx) = mpsc::channel();
         let (log_tx, log_rx) = mpsc::channel();
+        let (checkpoint_tx, checkpoint_rx) = mpsc::channel();
         self.cancel = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel.clone();
         self.rx = Some(rx);
         self.logs_rx = Some(log_rx);
+        self.checkpoint_rx = Some((dialog.id.clone(), checkpoint_rx));
         self.logs.clear();
         self.notice.clear();
         thread::spawn(move || {
             let id = dialog.id.clone();
-            let result = api::chat(cfg, prefs, dialog, cancel, log_tx);
+            let result = api::chat_task(cfg, prefs, dialog, prior, cancel, log_tx, checkpoint_tx);
             let _ = tx.send(Reply::Chat(id, result));
         });
     }
     fn poll(&mut self, ctx: &egui::Context) {
+        self.receive_checkpoints();
         if let Some((generation, c, result)) =
             self.catalog_rx.as_ref().and_then(|r| r.try_recv().ok())
         {
@@ -457,18 +651,25 @@ impl CandyApp {
             self.logs_rx = None;
             match reply {
                 Reply::Chat(id, result) => {
+                    // The worker has sent its last checkpoint before its terminal reply.
+                    self.receive_checkpoints();
+                    self.checkpoint_rx = None;
                     match result {
-                        Ok(text) => {
-                            if let Some(c) = self.state.chats.iter_mut().find(|c| c.id == id) {
+                        Ok(outcome) => {
+                            if !self.persist_checkpoint(&id, outcome.task) { return; }
+                            let mut next = self.state.clone();
+                            if let Some(c) = next.chats.iter_mut().find(|c| c.id == id) {
+                                if !outcome.text.trim().is_empty() {
                                 c.messages.push(Message {
                                     role: "assistant".into(),
-                                    content: text,
+                                    content: outcome.text,
                                 });
+                                }
                             }
+                            match state::save(&self.data, &next) { Ok(()) => self.state = next, Err(e) => self.notice = format!("Контрольная точка сохранена, но ответ сохранить не удалось: {e}") }
                         }
-                        Err(e) => self.notice = e,
+                        Err(e) => self.notice = format!("Задача остановлена: {e}. Исправьте указанную причину и нажмите «Продолжить»; права инструментов не изменяются"),
                     }
-                    self.save();
                     self.projects =
                         workspace::projects(&self.state.config.workspace).unwrap_or_default();
                 }
@@ -598,13 +799,16 @@ impl CandyApp {
                 .show(ui, |ui| {
                     self.markdown_raw(ui, &format!("{id}-evidence"), view.evidence)
                 });
-            if let Some((_, note)) = view.evidence.split_once("\n\n**Сообщение приложения:** ")
-            {
+            if let Some(note) = view.note {
                 ui.add_space(6.0);
-                ui.label(RichText::new(note).color(color));
+                ui.add(egui::Label::new(RichText::new(app_note_text(note)).color(color)).wrap());
             }
-            ui.label(RichText::new("Ответ модели").small().weak());
-            self.markdown_raw(ui, &format!("{id}-model"), view.model);
+            if !view.model.trim().is_empty()
+                && !(view.note.is_some() && view.model.trim() == "Модель не вернула текст")
+            {
+                ui.label(RichText::new("Ответ модели").small().weak());
+                self.markdown_raw(ui, &format!("{id}-model"), view.model);
+            }
         } else {
             self.markdown_raw(ui, id, text);
         }
@@ -1182,6 +1386,7 @@ impl CandyApp {
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width().min(900.0));
+                        self.task_panel(ui);
                         if messages.is_empty() {
                             ui.add_space((ui.available_height() * 0.2).min(60.0));
                             ui.heading("С чем помочь?");
@@ -1701,6 +1906,214 @@ fn configure_theme(ctx: &egui::Context) {
 }
 
 #[cfg(test)]
+mod checkpoint_ui_tests {
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let root =
+                std::env::temp_dir().join(format!("candy-checkpoint-ui-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+        fn app(&self, ctx: &egui::Context) -> CandyApp {
+            let mut s = State::default();
+            s.config.auto_updates = false;
+            s.config.setup_complete = true;
+            s.config.workspace = self.0.join("projects").to_string_lossy().into();
+            s.chats.push(Dialog {
+                id: "checkpoint-test".into(),
+                title: "Synthetic task".into(),
+                messages: vec![Message {
+                    role: "user".into(),
+                    content: "Проверь локальный SDK без сетевых обращений".into(),
+                }],
+                project: None,
+            });
+            s.active = "checkpoint-test".into();
+            CandyApp::create(ctx, self.0.join("data"), s, false)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn frame(events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(760.0, 520.0),
+            )),
+            events,
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn checkpoint_ack_follows_atomic_disk_save_and_survives_reload() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        let mut checkpoint = TaskCheckpoint::new(&app.state.config, app.active().unwrap()).unwrap();
+        checkpoint.status = TaskStatus::Paused;
+        checkpoint.phase = "Нужна свежая проверка файла".into();
+        let (tx, rx) = mpsc::channel();
+        let (ack, done) = mpsc::channel();
+        app.checkpoint_rx = Some((app.state.active.clone(), rx));
+        assert!(tx
+            .send(api::TaskUpdate {
+                task: checkpoint.clone(),
+                ack
+            })
+            .is_ok());
+        app.receive_checkpoints();
+        assert!(done
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap()
+            .is_ok());
+        let restored = state::load(&app.data).unwrap();
+        assert_eq!(restored.tasks.get("checkpoint-test"), Some(&checkpoint));
+        assert_eq!(restored.chats[0].messages.len(), 1);
+    }
+    #[test]
+    fn failed_checkpoint_save_cancels_worker_and_never_acks_success() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        let checkpoint = TaskCheckpoint::new(&app.state.config, app.active().unwrap()).unwrap();
+        let blocker = f.0.join("blocked-data");
+        std::fs::write(&blocker, b"fixture").unwrap();
+        app.data = blocker;
+        let (tx, rx) = mpsc::channel();
+        let (ack, done) = mpsc::channel();
+        app.checkpoint_rx = Some((app.state.active.clone(), rx));
+        assert!(tx
+            .send(api::TaskUpdate {
+                task: checkpoint,
+                ack
+            })
+            .is_ok());
+        app.receive_checkpoints();
+        assert!(done
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap()
+            .is_err());
+        assert!(app.cancel.load(Ordering::Relaxed));
+        assert!(app.notice.contains("контрольную точку"));
+        assert!(app.state.tasks.is_empty());
+    }
+    #[test]
+    fn continuation_reuses_goal_but_new_request_never_inherits_it() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let app = f.app(&ctx);
+        let mut s = app.state.clone();
+        let original = TaskCheckpoint::new(&s.config, &s.chats[0]).unwrap();
+        s.tasks.insert(s.active.clone(), original.clone());
+        s.chats[0].messages.push(Message {
+            role: "user".into(),
+            content: "Продолжай по задаче".into(),
+        });
+        let d = s.chats[0].clone();
+        assert_eq!(
+            request_checkpoint(&mut s, &d, "Продолжай по задаче"),
+            Some(Some(original))
+        );
+        s.chats[0].messages.push(Message {
+            role: "user".into(),
+            content: "Новая независимая задача".into(),
+        });
+        let d = s.chats[0].clone();
+        assert_eq!(
+            request_checkpoint(&mut s, &d, "Новая независимая задача"),
+            Some(None)
+        );
+        assert_eq!(s.tasks[&s.active].request_index, 2);
+    }
+    #[test]
+    fn restarted_and_cancelled_tasks_have_an_interactive_continue_without_autorun() {
+        for status in [TaskStatus::Running, TaskStatus::Cancelled] {
+            let f = Fixture::new();
+            let ctx = egui::Context::default();
+            let mut initial = f.app(&ctx);
+            let mut t =
+                TaskCheckpoint::new(&initial.state.config, initial.active().unwrap()).unwrap();
+            t.status = status;
+            initial
+                .state
+                .tasks
+                .insert(initial.state.active.clone(), t.clone());
+            state::save(&initial.data, &initial.state).unwrap();
+            let restored = state::load(&initial.data).unwrap();
+            let mut app = CandyApp::create(&ctx, initial.data.clone(), restored, false);
+            assert!(app.rx.is_none());
+            for _ in 0..3 {
+                let _ = ctx.run(frame(vec![]), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.task_panel(ui));
+                });
+            }
+            let rect = ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("task-continue")))
+                .unwrap();
+            assert!(rect.max.x < 760.0 && rect.max.y < 520.0);
+            let pos = rect.center();
+            for pressed in [true, false] {
+                let _ = ctx.run(
+                    frame(vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ]),
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| app.task_panel(ui));
+                    },
+                );
+            }
+            // No provider in this synthetic fixture: click requests setup and preserves intent.
+            assert_eq!(app.draft, "Продолжай по задаче");
+            assert!(app.panel == Panel::Welcome);
+            assert!(app.rx.is_none());
+            assert_eq!(app.state.tasks[&app.state.active], t);
+        }
+    }
+    #[test]
+    fn app_only_warning_is_plain_visible_once_without_empty_model_placeholder() {
+        let text="**Проверка действий Candy:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.\n\n**Сообщение приложения:** Проверьте SDK\\_fixture\\.md\n\n---\n\n**Ответ модели (может содержать неточности):**\n\nМодель не вернула текст";
+        let view = evidence_view(text).unwrap();
+        assert!(!view.evidence.contains("Сообщение приложения"));
+        assert_eq!(
+            app_note_text(view.note.unwrap()),
+            "Проверьте SDK_fixture.md"
+        );
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        let output = ctx.run(frame(vec![]), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.markdown(ui, "app-warning", text));
+        });
+        let visible = output
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let egui::epaint::Shape::Text(t) = &s.shape {
+                    Some(t.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(visible.matches("Проверьте SDK_fixture.md").count(), 1);
+        assert!(!visible.contains("Модель не вернула текст"));
+        assert!(!visible.contains("Ответ модели"));
+    }
+}
+
+#[cfg(test)]
 mod theme_tests {
     use super::*;
     #[test]
@@ -1751,6 +2164,8 @@ impl eframe::App for CandyApp {
         self.capture_links(ctx);
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.receive_checkpoints();
         self.save();
     }
 }

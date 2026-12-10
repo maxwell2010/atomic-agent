@@ -27,8 +27,8 @@
     },
     {
       "path": "ARCHITECTURE.md",
-      "sha256": "cbdba804a8ff2326caa87a7ef1bb88c1da87258f5435683b55928d4be748b2c6",
-      "bytes": 9489
+      "sha256": "fc263b009819ddd922db81938fd93c9e6a969d91a46ac4a1c0beb91e66159ede",
+      "bytes": 11813
     },
     {
       "path": "PRIVACY.md",
@@ -37,13 +37,13 @@
     },
     {
       "path": "README.md",
-      "sha256": "c0bd922be532ca3ef803c8fbb893434fc8ef16553fdcbbafc28f7c159cead7fe",
-      "bytes": 12370
+      "sha256": "3b7e690004f014643fde7937da7257f375cb292b34a37c17e314ffc07137dbe0",
+      "bytes": 14337
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "952787028467ea758acfc8a6206121fbc79707028389fe7034e75976ae89743f",
-      "bytes": 7179
+      "sha256": "096a43ae0ace6d2acba566817f1c637d863089efe2e53b57cfa3923eb38651f5",
+      "bytes": 8919
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -57,7 +57,7 @@
     },
     {
       "path": "VERSION",
-      "sha256": "6d7ff4be0be7debf12dc50067f10057f5d85815ef89e542bc291bc2c893cbbbb",
+      "sha256": "40b8eb4000a913a7791090535f291d3d369874162a89ef3c9e3d4e887a1b9e79",
       "bytes": 6
     },
     {
@@ -87,7 +87,7 @@
     },
     {
       "path": "licenses/Rust-dependencies.txt",
-      "sha256": "92e1944882d7c77b860849018dc3497f0d31e311987e4df36b24bab433731cc7",
+      "sha256": "9a347ac46e1566a146145868090c119c35369e5ed863a7949a133e8c3078f428",
       "bytes": 4443177
     },
     {
@@ -102,12 +102,12 @@
     },
     {
       "path": "native/Cargo.lock",
-      "sha256": "d73450e103b0a9ee32ede2029b8c5c515b48852619863cb0afa802ef192f7627",
+      "sha256": "29c3c1d64f18ac8818a4b62acc7c196794ed6e3c04f09e509ba7186e738147da",
       "bytes": 120448
     },
     {
       "path": "native/Cargo.toml",
-      "sha256": "514c13148c678d9ac1a968c9c069bd68573a7ef12a7ee4ccddab667d85c56156",
+      "sha256": "443f29facb2d665c07e1d37f8309c4167067337ba4625cc6821d5b7784fd4d9b",
       "bytes": 952
     },
     {
@@ -122,13 +122,13 @@
     },
     {
       "path": "native/src/api.rs",
-      "sha256": "7bcc14ed3ece84bff9390d31e737ee95ed32ddb8352f9d3474c9680a7b203aad",
-      "bytes": 107420
+      "sha256": "e1c28058326705f304554f3e494e356e84970f571c7f1bf9954e81b753b2b0dc",
+      "bytes": 159078
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "3506e3ac1c87a38f52626ded3cecee959475e36ed9144c6ed4a747c2761bd913",
-      "bytes": 112856
+      "sha256": "115f8e30d9fe66ef33d19eb9023db0c852f8414e459a5df769d447099e222477",
+      "bytes": 131393
     },
     {
       "path": "native/src/boundary.rs",
@@ -142,8 +142,8 @@
     },
     {
       "path": "native/src/main.rs",
-      "sha256": "22018e24e5d201403a8ae53733a36f91c241c6121829c37abe588ea46ecbac76",
-      "bytes": 5218
+      "sha256": "9888dd8a152dec04731c5cfb783bf6fb1ae861741e2386cb7890d5f69191f6a9",
+      "bytes": 5228
     },
     {
       "path": "native/src/services.rs",
@@ -152,13 +152,18 @@
     },
     {
       "path": "native/src/state.rs",
-      "sha256": "76fe7ca32566c96b6468a8ca11b96f6d951f8936bf535b43d87811e9c9ea76d5",
-      "bytes": 29761
+      "sha256": "ff82c9f039259099a953d2000275771335db8c3a8127994f88ac490b3a6713d0",
+      "bytes": 34357
+    },
+    {
+      "path": "native/src/task.rs",
+      "sha256": "7c8f5469d4c751ab3fa12a4ef2daa39cdc682e84594253e60dda304b6fa10e3d",
+      "bytes": 10844
     },
     {
       "path": "native/src/types.rs",
-      "sha256": "4bbc8c7de0b01910fc13e928eb372469f8d5a6f4b185af5a187c72af1327e80c",
-      "bytes": 2810
+      "sha256": "6898749538e3790c28d1aeb7d28f09ac5e7355d77e1e5520a511f20a37cb36a2",
+      "bytes": 3025
     },
     {
       "path": "native/src/updater.rs",
@@ -347,7 +352,7 @@
     },
     {
       "path": "src/static/index.html",
-      "sha256": "83c59c150c3c8aed72bc9e3f4cae2d2b016a0e63f879a0fb4339f78ec3892a6b",
+      "sha256": "c698983f73f40c3e8072ccd2ca92384fa5f731b2fff421456745188e3298883e",
       "bytes": 6119
     },
     {
@@ -472,8 +477,8 @@
     },
     {
       "path": "tools/build_bundle.py",
-      "sha256": "a3966ac24858964812c2aab16b0c1029357b765d2b9780f4b0de5b545d4eea4f",
-      "bytes": 7452
+      "sha256": "85b35854b74871efb06e268658d7b024828f15f6e62f802630908b9adb05109f",
+      "bytes": 7473
     },
     {
       "path": "tools/build_verifier.py",
@@ -487,7 +492,7 @@
     },
     {
       "path": "tools/first_run_test.py",
-      "sha256": "7e02beb73f8b2278112e51c13241a03bc022b537eea09a191d2496fdab03f911",
+      "sha256": "76691f17a4fcb58c97a59edd06c9ac687d96b46ec788fd07aaa16fdbe997d197",
       "bytes": 22183
     },
     {

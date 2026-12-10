@@ -5,6 +5,7 @@ mod boundary;
 mod icon;
 mod services;
 mod state;
+mod task;
 mod types;
 mod updater;
 mod workspace;

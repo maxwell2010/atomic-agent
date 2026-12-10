@@ -22,6 +22,9 @@ pub fn default_data_dir() -> PathBuf {
         .join("Candy")
 }
 fn read_json(path: &Path) -> Result<Value, String> {
+    read_json_checked(path, false)
+}
+fn read_json_checked(path: &Path, tolerate_tasks: bool) -> Result<Value, String> {
     let m = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if !m.is_file() || m.file_type().is_symlink() || m.len() > MAX_FILE {
         return Err("Небезопасный или слишком большой файл".into());
@@ -37,7 +40,15 @@ fn read_json(path: &Path) -> Result<Value, String> {
     }
     let v: Value = serde_json::from_slice(&bytes)
         .map_err(|e| format!("Файл повреждён; исходник не изменён: {e}"))?;
-    tree(&v, 0)?;
+    if tolerate_tasks {
+        let mut core = v.clone();
+        if let Some(obj) = core.as_object_mut() {
+            obj.remove("tasks");
+        }
+        tree(&core, 0)?;
+    } else {
+        tree(&v, 0)?;
+    }
     Ok(v)
 }
 fn tree(v: &Value, depth: usize) -> Result<(), String> {
@@ -112,6 +123,15 @@ fn dialog_ok(d: &Dialog) -> Result<(), String> {
     Ok(())
 }
 fn validate(s: &State) -> Result<(), String> {
+    if s.tasks.len() > 100
+        || s.tasks.iter().any(|(key, checkpoint)| {
+            !s.chats
+                .iter()
+                .any(|d| &d.id == key && checkpoint.bound_to(&s.config, d))
+        })
+    {
+        return Err("Некорректное состояние локальной задачи".into());
+    }
     if s.version != 1
         || s.chats.len() > 100
         || s.snapshots.len() > 20
@@ -164,8 +184,24 @@ pub fn load(dir: &Path) -> Result<State, String> {
     if !path.exists() {
         return Ok(State::default());
     }
-    let v = read_json(&path)?;
-    let s: State = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    let mut v = read_json_checked(&path, true)?;
+    let tasks = v.as_object_mut().and_then(|o| o.remove("tasks"));
+    let mut s: State = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    if let Some(Value::Object(tasks)) = tasks {
+        for (key, value) in tasks.into_iter().take(100) {
+            if tree(&value, 0).is_err() {
+                continue;
+            }
+            if let Ok(checkpoint) = serde_json::from_value::<crate::task::TaskCheckpoint>(value) {
+                if s.chats
+                    .iter()
+                    .any(|d| d.id == key && checkpoint.bound_to(&s.config, d))
+                {
+                    s.tasks.insert(key, checkpoint);
+                }
+            }
+        }
+    }
     validate(&s)?;
     Ok(s)
 }
@@ -451,6 +487,11 @@ pub fn import_backup(state: &mut State, path: &Path) -> Result<String, String> {
             }
         }
     }
+    next.tasks.retain(|key, checkpoint| {
+        next.chats
+            .iter()
+            .any(|d| &d.id == key && checkpoint.bound_to(&next.config, d))
+    });
     validate(&next)?;
     let summary=format!("Объединено: {} диалогов, {} снимков, {} в корзине, {} режимов. Разрешения сайтов и действия не восстановлены.",next.chats.len(),next.snapshots.len(),next.trash.len(),next.prefs.profiles.len());
     *state = next;
@@ -542,6 +583,7 @@ pub fn delete_dialog(state: &mut State, ident: &str) -> Result<(), String> {
         date: Utc::now().to_rfc3339(),
         dialog: state.chats.remove(index),
     });
+    state.tasks.remove(ident);
     if state.active == ident {
         state.active = state
             .chats
@@ -559,6 +601,7 @@ pub fn restore(state: &mut State, snapshot: &Snapshot) -> Result<String, String>
     let mut d = snapshot.dialog.clone();
     d.id = id();
     let ident = d.id.clone();
+    state.tasks.remove(&ident);
     state.chats.push(d);
     state.active = ident.clone();
     Ok(ident)
@@ -589,6 +632,74 @@ pub fn save_snapshot(state: &mut State, name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn with_task() -> State {
+        let mut s = State::default();
+        s.config.workspace = std::env::temp_dir()
+            .join("candy-checkpoint-workspace")
+            .to_string_lossy()
+            .into();
+        new_dialog(&mut s, None).unwrap();
+        s.chats[0].messages.push(Message {
+            role: "user".into(),
+            content: "Создай локальный документ".into(),
+        });
+        let checkpoint = crate::task::TaskCheckpoint::new(&s.config, &s.chats[0]).unwrap();
+        s.tasks.insert(s.active.clone(), checkpoint);
+        s
+    }
+    #[test]
+    fn checkpoint_persistence_and_corrupt_entry_migration_preserve_chats() {
+        let t = Temp::new();
+        let s = with_task();
+        save(&t.0, &s).unwrap();
+        let restored = load(&t.0).unwrap();
+        assert_eq!(restored.tasks, s.tasks);
+        let mut raw: Value =
+            serde_json::from_slice(&fs::read(t.0.join("state.json")).unwrap()).unwrap();
+        raw["tasks"][&s.active]["status"] = json!("unsafe-unknown-status");
+        let bytes = serde_json::to_vec(&raw).unwrap();
+        fs::write(t.0.join("state.json"), &bytes).unwrap();
+        let restored = load(&t.0).unwrap();
+        assert_eq!(restored.chats, s.chats);
+        assert!(restored.tasks.is_empty());
+        assert_eq!(fs::read(t.0.join("state.json")).unwrap(), bytes);
+        raw["tasks"][&s.active] = json!({"constructor":{"args":"not trusted"}});
+        fs::write(t.0.join("state.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
+        assert_eq!(load(&t.0).unwrap().chats, s.chats);
+    }
+    #[test]
+    fn backup_import_does_not_restore_checkpoint_authority() {
+        let t = Temp::new();
+        let mut original = with_task();
+        let path = t.0.join("backup.json");
+        export_backup(&original, &path).unwrap();
+        let mut raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw["storage"]["atomic-task-checkpoints-v1"] =
+            json!(serde_json::to_string(&original.tasks).unwrap());
+        fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let expected = original.tasks.clone();
+        import_backup(&mut original, &path).unwrap();
+        assert_eq!(original.tasks, expected);
+        let mut fresh = State::default();
+        import_backup(&mut fresh, &path).unwrap();
+        assert_eq!(fresh.chats.len(), 1);
+        assert!(fresh.tasks.is_empty());
+    }
+    #[test]
+    fn invalid_fresh_checkpoint_cannot_ack_a_save_and_delete_restore_clear_tasks() {
+        let t = Temp::new();
+        let mut s = with_task();
+        s.tasks.get_mut(&s.active).unwrap().calls = 10001;
+        assert!(save(&t.0, &s).is_err());
+        assert!(!t.0.join("state.json").exists());
+        s.tasks.get_mut(&s.active).unwrap().calls = 0;
+        let ident = s.active.clone();
+        delete_dialog(&mut s, &ident).unwrap();
+        assert!(s.tasks.is_empty());
+        let snap = s.trash[0].clone();
+        let restored = restore(&mut s, &snap).unwrap();
+        assert!(!s.tasks.contains_key(&restored));
+    }
     struct Temp(PathBuf);
     impl Temp {
         fn new() -> Self {

@@ -1,7 +1,7 @@
 Candy native Rust dependency notices
 ===================================
 Scope: Cargo.lock Windows GNU and MSVC resolver closure, including conservative build/optional dependencies. This is a notice inventory, not a claim that every listed package is linked.
-Cargo.lock SHA256: d73450e103b0a9ee32ede2029b8c5c515b48852619863cb0afa802ef192f7627
+Cargo.lock SHA256: 29c3c1d64f18ac8818a4b62acc7c196794ed6e3c04f09e509ba7186e738147da
 Source: local verified Cargo cache; missing crate license files retrieved from upstream commits recorded in .cargo_vcs_info.json. Original license text is retained.
 
 ==============================================================================
