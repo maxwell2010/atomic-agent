@@ -31,3 +31,11 @@ Linux: 143 PASS, 0 FAIL, 1 ignored. Windows MSVC: 145 PASS, 0 FAIL, 1 ignored, i
 P3: header tool menu sits next to context rather than at the far-right edge. Native title bar, current data, narrower sidebar and Candy branding differ from the selected reference. These do not block project deletion, input or recovery. A pixel-perfect Codex clone is not claimed.
 
 Previous 2026-12-09 web-front-end QA applies only to that earlier web interface.
+
+## Candy 0.4.3 targeted trash UI acceptance
+
+Targeted regression result: passed. Signed candidate a7e02be9494bac27d9c80b676415ba63b785b3ef, CI48602257963. Native Windows capture1282x854 in a separate synthetic profile, including a workspace with spaces/Cyrillic names.
+
+Visible More menus were inspected beside recent chats; click opens the same delete action as right-click. Actual recoverable deletion removed a synthetic recent chat and preserved its full message in chat trash. Sessions shows separate chat/project cleanup actions. Confirmation button stays disabled for blank/wrong phrase, becomes enabled for the exact typed phrase, and Cancel preserves both trash records. Project confirmation shows the bound workspace and starts with an empty phrase; Cancel preserves all project bytes. No permanent GUI purge was executed; destructive backend behavior was tested only on isolated temporary fixtures. Actual user history and trash were not cleared.
+
+Layout: chat labels stay left aligned with separate bounded menu buttons; all tested confirmation controls fit the captured viewport. UI accessibility exposes named menu buttons. Private evidence is outside the repository at %LOCALAPPDATA%/CandyBuild/release-0.4.3/gui-chat-confirm.* and gui-project-confirm.*. Independent JSON postconditions PASS. Linux151PASS/0FAIL/1ignored; Windows152PASS/0FAIL/1ignored.
