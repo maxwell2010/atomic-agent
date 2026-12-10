@@ -37,13 +37,13 @@
     },
     {
       "path": "README.md",
-      "sha256": "620b1283b60f4797117699bfca9677c9963a78d2cfb037d67d3ea1b4c3a99f38",
-      "bytes": 15246
+      "sha256": "39602c3e7be6e681dfa2713dd0fdabb5bbb8f76f51fc81d1ec26b47864a13dbf",
+      "bytes": 16493
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "c31328d1d952caf7b9a03bc59d4c3c1e5d24c0beb2341a892392f73b057c0037",
-      "bytes": 13149
+      "sha256": "081e32cdb610fa45cdf7a4c262cf99cd4c73f0ef2cfff3a76884821cae09307a",
+      "bytes": 13783
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
