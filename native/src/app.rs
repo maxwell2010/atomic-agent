@@ -11,6 +11,83 @@ use std::{
     thread,
 };
 
+fn measured(key: &str, response: egui::Response) -> egui::Response {
+    #[cfg(test)]
+    response.ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new(key),
+            response.rect.union(response.interact_rect),
+        );
+        d.insert_temp(
+            egui::Id::new(format!("{key}/interact")),
+            response.interact_rect,
+        );
+    });
+    #[cfg(not(test))]
+    let _ = key;
+    response
+}
+// Presentation only: an imported assistant message can reproduce these strings.
+// No permissions or authenticity decisions are derived from this parsing.
+struct EvidenceView<'a> {
+    evidence: &'a str,
+    model: &'a str,
+    summary: String,
+    warning: bool,
+}
+fn evidence_view(text: &str) -> Option<EvidenceView<'_>> {
+    const DELIMITER: &str = "\n\n---\n\n**Ответ модели (может содержать неточности):**\n\n";
+    const NO_TOOLS:&str="**Проверка действий Candy:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.";
+    let (evidence, model) = text.split_once(DELIMITER)?;
+    if evidence.starts_with(NO_TOOLS) {
+        let suffix = evidence.strip_prefix(NO_TOOLS)?;
+        if !suffix.is_empty() && !suffix.starts_with("\n\n**Сообщение приложения:** ")
+        {
+            return None;
+        }
+        let warning = evidence.contains("**Сообщение приложения:**");
+        return Some(EvidenceView {
+            evidence,
+            model,
+            summary: if warning {
+                "Без действий · есть предупреждение".into()
+            } else {
+                "Без действий".into()
+            },
+            warning,
+        });
+    }
+    let counts = evidence
+        .strip_prefix("**Журнал инструментов Candy**\n\n")?
+        .split_once("\n\n")?
+        .0;
+    let counts = counts.strip_prefix("Подтверждённые изменения файлов: ")?;
+    let (files, rest) = counts.split_once(". Завершённые запуски: ")?;
+    let (runs, rest) = rest.split_once(". Чтение данных: ")?;
+    let (reads, errors) = rest.split_once(". Ошибки/отказы: ")?;
+    let parse = |s: &str| s.parse::<usize>().ok().filter(|n| *n <= 64);
+    let (files, runs, reads, errors) = (
+        parse(files)?,
+        parse(runs)?,
+        parse(reads)?,
+        parse(errors.strip_suffix('.')?)?,
+    );
+    let note = evidence.contains("**Сообщение приложения:**");
+    let warning = errors > 0 || note;
+    let mut summary = format!("Действия · операций: {}", files + runs + reads);
+    if errors > 0 {
+        summary.push_str(&format!(" · Ошибки: {}", errors));
+    } else if note {
+        summary.push_str(" · есть предупреждение");
+    }
+    Some(EvidenceView {
+        evidence,
+        model,
+        summary,
+        warning,
+    })
+}
+
 enum Reply {
     Chat(String, Result<String, String>),
     Tool(Result<Value, String>),
@@ -509,6 +586,25 @@ impl CandyApp {
         }
     }
     fn markdown(&mut self, ui: &mut egui::Ui, id: &str, text: &str) {
+        if let Some(view) = evidence_view(text) {
+            let color = if view.warning {
+                Color32::from_rgb(239, 185, 112)
+            } else {
+                Color32::from_rgb(158, 180, 171)
+            };
+            egui::CollapsingHeader::new(RichText::new(&view.summary).small().color(color))
+                .id_salt((id, "action-evidence"))
+                .default_open(false)
+                .show(ui, |ui| {
+                    self.markdown_raw(ui, &format!("{id}-evidence"), view.evidence)
+                });
+            ui.label(RichText::new("Ответ модели").small().weak());
+            self.markdown_raw(ui, &format!("{id}-model"), view.model);
+        } else {
+            self.markdown_raw(ui, id, text);
+        }
+    }
+    fn markdown_raw(&mut self, ui: &mut egui::Ui, id: &str, text: &str) {
         ui.push_id(id, |ui| {
             let mut remaining = text;
             let mut part = 0;
@@ -610,7 +706,7 @@ impl CandyApp {
             let width = (ui.available_width() - 44.0).max(40.0);
             let response = ui
                 .add_sized(
-                    [width, 30.0],
+                    [width, 34.0],
                     egui::Button::new(&c.title)
                         .selected(c.id == self.state.active)
                         .truncate(),
@@ -657,7 +753,7 @@ impl CandyApp {
                     .add_enabled(
                         self.rx.is_none(),
                         egui::Button::new("+ Новый чат")
-                            .min_size(egui::vec2(ui.available_width(), 32.0)),
+                            .min_size(egui::vec2(ui.available_width(), 34.0)),
                     )
                     .clicked()
                 {
@@ -669,6 +765,8 @@ impl CandyApp {
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)
+                        .min_size(egui::vec2(0.0, 34.0))
+                        .margin(egui::Margin::symmetric(8, 8))
                         .hint_text("Поиск по чатам и проектам")
                         .desired_width(ui.available_width()),
                 );
@@ -677,7 +775,7 @@ impl CandyApp {
                     .id_salt("project-chat-list-v2")
                     .auto_shrink([false, false])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                    .max_height((ui.available_height() - 150.0).max(120.0))
+                    .max_height((ui.available_height() - 182.0).max(40.0))
                     .show(ui, |ui| {
                         ui.label(RichText::new("Проекты").small().weak());
                         let term = self.search.to_lowercase();
@@ -740,23 +838,43 @@ impl CandyApp {
                         }
                     });
                 ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Настройки").clicked() {
+                let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+                ui.horizontal(|ui| {
+                    if measured(
+                        "sidebar-settings",
+                        ui.add_sized([half, 34.0], egui::Button::new("Настройки")),
+                    )
+                    .clicked()
+                    {
                         self.settings = self.state.config.clone();
                         self.panel = Panel::Settings;
                     }
-                    if ui.button("Сессии").clicked() {
+                    if measured(
+                        "sidebar-sessions",
+                        ui.add_sized([half, 34.0], egui::Button::new("Сессии")),
+                    )
+                    .clicked()
+                    {
                         self.panel = Panel::Sessions;
                     }
-                    if ui.button("О Candy").clicked() {
-                        self.panel = Panel::About;
-                    }
                 });
-                ui.label(
-                    RichText::new(&self.state.config.workspace)
-                        .size(10.0)
-                        .weak(),
-                );
+                if measured(
+                    "sidebar-about",
+                    ui.add_sized([ui.available_width(), 34.0], egui::Button::new("О Candy")),
+                )
+                .clicked()
+                {
+                    self.panel = Panel::About;
+                }
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(&self.state.config.workspace)
+                            .size(10.0)
+                            .weak(),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&self.state.config.workspace);
                 ui.label(
                     RichText::new(format!(
                         "v{} · Rust · собственное окно",
@@ -768,12 +886,233 @@ impl CandyApp {
             });
     }
     fn composer(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("composer").frame(egui::Frame::new().fill(Color32::from_rgb(25,25,25)).inner_margin(egui::Margin{left:28,right:28,top:8,bottom:16})).show(ctx,|ui|{ui.set_max_width(ui.available_width().min(920.0));if !self.notice.is_empty(){ui.label(RichText::new(&self.notice).color(Color32::from_rgb(211,173,124)));}if self.rx.is_some(){ui.horizontal(|ui|{ui.spinner();ui.label(self.logs.last().map(String::as_str).unwrap_or("Candy работает"));});}let send_shortcut=ui.input(|i|i.key_pressed(egui::Key::Enter)&&!i.modifiers.shift);let response=ui.add(egui::TextEdit::multiline(&mut self.draft).char_limit(262144).hint_text("Поручите задачу Candy").desired_rows(3).desired_width(f32::INFINITY));ui.horizontal(|ui|{
-  egui::ComboBox::from_id_salt("mode").selected_text(match self.state.prefs.mode.as_str(){"manual"=>"Изменения вручную","read-only"=>"Только чтение",_=>"Авто · файлы и тесты"}).show_ui(ui,|ui|{if self.rx.is_some(){ui.disable();}for(id,label)in[("auto","Авто · файлы и тесты"),("manual","Изменения вручную"),("read-only","Только чтение")]{if ui.selectable_value(&mut self.state.prefs.mode,id.into(),label).changed(){self.save();}}});
-  if ui.button("Правила").clicked(){self.panel=Panel::Rules;}
-  egui::ComboBox::from_id_salt("model").width(190.0).selected_text(if self.state.config.model.is_empty(){"Выберите модель"}else{&self.state.config.model}).show_ui(ui,|ui|{if self.rx.is_some(){ui.disable();}for id in if self.catalog_matches(&self.state.config){self.models.clone()}else{vec![]} {if ui.selectable_value(&mut self.state.config.model,id.clone(),id).changed(){self.save();}}});
-  if self.rx.is_some(){if ui.button("Остановить после шага").clicked(){self.cancel.store(true,Ordering::Relaxed);}}else if ui.button(if Self::model_configured(&self.state.config){"Отправить"}else{"Подключить модель"}).clicked(){self.submit();}
- });if response.has_focus()&&send_shortcut{self.submit();}ui.label(RichText::new("Enter - отправить · Shift+Enter - новая строка · Код запускается только в изоляции").size(10.0).weak());});
+        let font = egui::TextStyle::Body.resolve(&ctx.style());
+        let available_width = (ctx.available_rect().width() - 32.0).min(920.0);
+        let line = ctx.fonts(|f| f.row_height(&font));
+        let editor_width = (available_width - 24.0 - 16.0).max(40.0);
+        let text_height = ctx.fonts(|f| {
+            f.layout(self.draft.clone(), font, Color32::WHITE, editor_width)
+                .size()
+                .y
+        });
+        let editor_height = text_height.clamp(line * 2.0, line * 6.0) + 2.0;
+        let height = editor_height
+            + 34.0
+            + 10.0
+            + 24.0
+            + 20.0
+            + if self.notice.is_empty() { 0.0 } else { 44.0 }
+            + if self.rx.is_none() { 0.0 } else { 44.0 };
+        egui::TopBottomPanel::bottom("composer")
+            .exact_height(height)
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(25, 25, 25))
+                    .inner_margin(egui::Margin {
+                        left: 16,
+                        right: 16,
+                        top: 8,
+                        bottom: 12,
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.set_max_width(ui.available_width().min(920.0));
+                if !self.notice.is_empty() {
+                    let notice = self.notice.clone();
+                    let label = format!(
+                        "Сообщение · {}…",
+                        notice.chars().take(22).collect::<String>()
+                    );
+                    let response = ui.menu_button(
+                        RichText::new(label).color(Color32::from_rgb(239, 185, 112)),
+                        |ui| {
+                            ui.set_width((ctx.screen_rect().width() - 64.0).min(540.0));
+                            egui::ScrollArea::vertical()
+                                .max_height(220.0)
+                                .show(ui, |ui| {
+                                    ui.label(&notice);
+                                });
+                        },
+                    );
+                    measured("composer-notice", response.response)
+                        .on_hover_text("Нажмите, чтобы прочитать полное сообщение");
+                }
+                if self.rx.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(34.0);
+                        ui.spinner();
+                        ui.add(
+                            egui::Label::new(
+                                self.logs
+                                    .last()
+                                    .map(String::as_str)
+                                    .unwrap_or("Candy работает"),
+                            )
+                            .truncate(),
+                        );
+                    });
+                }
+                let shortcut = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+                let mut focused = false;
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(35, 37, 39))
+                    .stroke(egui::Stroke::new(1.0_f32, Color32::from_gray(62)))
+                    .corner_radius(16)
+                    .inner_margin(12.0)
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("composer-input-scroll")
+                            .min_scrolled_height(line * 2.0)
+                            .max_height(editor_height)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                let r = ui.add(
+                                    egui::TextEdit::multiline(&mut self.draft)
+                                        .font(egui::TextStyle::Body)
+                                        .margin(egui::Margin::ZERO)
+                                        .id_salt("composer-input")
+                                        .frame(false)
+                                        .char_limit(262144)
+                                        .hint_text("Поручите задачу Candy")
+                                        .desired_rows(2)
+                                        .desired_width(ui.available_width()),
+                                );
+                                focused = r.has_focus();
+                                measured("composer-input", r);
+                            });
+                        ui.horizontal(|ui| {
+                            measured(
+                                "composer-agent",
+                                ui.menu_button(
+                                    match self.state.prefs.mode.as_str() {
+                                        "manual" => "Агент · Вручную",
+                                        "read-only" => "Агент · Чтение",
+                                        _ => "Агент · Авто",
+                                    },
+                                    |ui| {
+                                        ui.label("Режим работы");
+                                        for (id, label) in [
+                                            ("auto", "Авто · файлы и тесты"),
+                                            ("manual", "Изменения вручную"),
+                                            ("read-only", "Только чтение"),
+                                        ] {
+                                            if ui
+                                                .add_enabled(
+                                                    self.rx.is_none(),
+                                                    egui::Button::new(label)
+                                                        .selected(self.state.prefs.mode == id),
+                                                )
+                                                .clicked()
+                                            {
+                                                self.state.prefs.mode = id.into();
+                                                self.save();
+                                                ui.close_menu();
+                                            }
+                                        }
+                                        ui.separator();
+                                        if ui.button("Правила и свои режимы").clicked()
+                                        {
+                                            self.panel = Panel::Rules;
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Подключение и настройки").clicked()
+                                        {
+                                            self.settings = self.state.config.clone();
+                                            self.panel = Panel::Settings;
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Сессии и восстановление").clicked()
+                                        {
+                                            self.panel = Panel::Sessions;
+                                            ui.close_menu();
+                                        }
+                                    },
+                                )
+                                .response,
+                            );
+                            let model_width = (ui.available_width() - 56.0).clamp(70.0, 230.0);
+                            let r = egui::ComboBox::from_id_salt("model")
+                                .width(model_width)
+                                .truncate()
+                                .selected_text(if self.state.config.model.is_empty() {
+                                    "Выберите модель"
+                                } else {
+                                    &self.state.config.model
+                                })
+                                .show_ui(ui, |ui| {
+                                    if self.rx.is_some() {
+                                        ui.disable();
+                                    }
+                                    for id in if self.catalog_matches(&self.state.config) {
+                                        self.models.clone()
+                                    } else {
+                                        vec![]
+                                    } {
+                                        if ui
+                                            .selectable_value(
+                                                &mut self.state.config.model,
+                                                id.clone(),
+                                                id,
+                                            )
+                                            .changed()
+                                        {
+                                            self.save();
+                                        }
+                                    }
+                                    if ui.button("Подключить другой сервер").clicked()
+                                    {
+                                        self.settings = self.state.config.clone();
+                                        self.panel = Panel::Settings;
+                                        ui.close_menu();
+                                    }
+                                });
+                            measured("composer-model", r.response);
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if self.rx.is_some() {
+                                        if measured(
+                                            "composer-send",
+                                            ui.add_sized([40.0, 34.0], egui::Button::new("■")),
+                                        )
+                                        .on_hover_text("Остановить после шага")
+                                        .clicked()
+                                        {
+                                            self.cancel.store(true, Ordering::Relaxed);
+                                        }
+                                    } else {
+                                        let label = if Self::model_configured(&self.state.config) {
+                                            "↑"
+                                        } else {
+                                            "↗"
+                                        };
+                                        if measured(
+                                            "composer-send",
+                                            ui.add_sized(
+                                                [40.0, 34.0],
+                                                egui::Button::new(RichText::new(label).size(16.0)),
+                                            ),
+                                        )
+                                        .on_hover_text(
+                                            if Self::model_configured(&self.state.config) {
+                                                "Отправить"
+                                            } else {
+                                                "Подключить модель"
+                                            },
+                                        )
+                                        .clicked()
+                                        {
+                                            self.submit();
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                    });
+                if focused && shortcut {
+                    self.submit();
+                }
+            });
     }
     fn central(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
@@ -789,33 +1128,43 @@ impl CandyApp {
                         .map(|d| d.title.clone())
                         .unwrap_or_else(|| "Новый чат".into());
                     ui.add_sized(
-                        [(ui.available_width() - 440.0).max(80.0), 30.0],
+                        [(ui.available_width() - 160.0).max(80.0), 34.0],
                         egui::Label::new(RichText::new(&title).strong()).truncate(),
                     )
                     .on_hover_text(title);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(self.gateway_browser, egui::Button::new("Браузер сайта"))
-                            .on_disabled_hover_text("Подключите локальный шлюз в настройках")
-                            .clicked()
-                        {
-                            self.panel = Panel::Browser;
-                        }
-                        if ui
-                            .add_enabled(self.gateway_runner, egui::Button::new("Запуск кода"))
-                            .on_disabled_hover_text("Подключите локальный шлюз в настройках")
-                            .clicked()
-                        {
-                            self.panel = Panel::Run;
-                        }
-                        if ui.button("Файлы").clicked() {
-                            self.file_path = self.project().unwrap_or_else(|| ".".into());
-                            self.read_files();
-                            self.panel = Panel::Files;
-                        }
-                        ui.label(RichText::new(&self.status).small().weak());
-                    });
+                    measured(
+                        "header-tools",
+                        ui.menu_button("Инструменты", |ui| {
+                            if ui.button("Файлы проекта").clicked() {
+                                self.file_path = self.project().unwrap_or_else(|| ".".into());
+                                self.read_files();
+                                self.panel = Panel::Files;
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(
+                                    self.gateway_browser,
+                                    egui::Button::new("Браузер сайта"),
+                                )
+                                .on_disabled_hover_text("Подключите локальный шлюз в настройках")
+                                .clicked()
+                            {
+                                self.panel = Panel::Browser;
+                                ui.close_menu();
+                            }
+                            if ui
+                                .add_enabled(self.gateway_runner, egui::Button::new("Запуск кода"))
+                                .on_disabled_hover_text("Подключите локальный шлюз в настройках")
+                                .clicked()
+                            {
+                                self.panel = Panel::Run;
+                                ui.close_menu();
+                            }
+                        })
+                        .response,
+                    );
                 });
+                ui.add(egui::Label::new(RichText::new(&self.status).small().weak()).truncate());
                 ui.separator();
                 let messages = self
                     .active()
@@ -827,7 +1176,7 @@ impl CandyApp {
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width().min(900.0));
                         if messages.is_empty() {
-                            ui.add_space(90.0);
+                            ui.add_space((ui.available_height() * 0.2).min(60.0));
                             ui.heading("С чем помочь?");
                             ui.label("Проекты, код и сайты - в собственном приложении Candy.");
                         }
@@ -843,7 +1192,7 @@ impl CandyApp {
                                     });
                             } else {
                                 self.markdown(ui, &format!("msg-{index}"), &m.content);
-                                if ui.small_button("Копировать ответ").clicked() {
+                                if ui.button("Копировать ответ").clicked() {
                                     ctx.copy_text(m.content.clone());
                                 }
                             }
@@ -854,9 +1203,12 @@ impl CandyApp {
     }
     fn windows(&mut self, ctx: &egui::Context) {
         let mut open = self.panel != Panel::None;
+        let viewport = ctx.screen_rect();
+        let window_width = (viewport.width() - 48.0).max(260.0);
+        let window_height = (viewport.height() - 100.0).max(260.0);
         match self.panel {
             Panel::Welcome => {
-                egui::Window::new("Добро пожаловать в Candy").default_width(620.0).vscroll(true).max_height(600.0).show(ctx,|ui|{
+                egui::Window::new("Добро пожаловать в Candy").default_width(620.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{
                     ui.heading("Выберите, с чего начать");
                     ui.label("Candy - нативный клиент. Для ответов нужен готовый OpenAI-совместимый сервер модели. Модели, Docker и Chromium автоматически не устанавливаются.");
                     ui.horizontal_wrapped(|ui|{
@@ -866,14 +1218,14 @@ impl CandyApp {
                     ui.label("Без модели доступны ручные операции с файлами, чаты, правила и сохранённые сессии.");
                     if self.welcome_connect{
                         ui.separator();ui.label("Адрес готового сервера (например, HTTPS URL провайдера с /v1)");
-                        ui.add(egui::TextEdit::singleline(&mut self.settings.provider).char_limit(4096).desired_width(f32::INFINITY));
+                        ui.add(egui::TextEdit::singleline(&mut self.settings.provider).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).char_limit(4096).desired_width(f32::INFINITY));
                         ui.label("Файл API-ключа, если сервер требует авторизацию. Укажите путь к защищённому файлу; сам ключ сюда не вводите.");
-                        ui.add(egui::TextEdit::singleline(&mut self.settings.api_key_file).char_limit(4096).desired_width(f32::INFINITY));
+                        ui.add(egui::TextEdit::singleline(&mut self.settings.api_key_file).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).char_limit(4096).desired_width(f32::INFINITY));
                         if ui.button("Проверить сервер и получить модели").clicked(){self.refresh_models();}
                         if self.catalog_rx.is_some(){ui.spinner();ui.label("Проверка до 8 секунд. Настройки остаются доступны.");}
                         ui.label(&self.status);
                         egui::ComboBox::from_id_salt("welcome-model").selected_text(if self.settings.model.is_empty(){"Выберите модель"}else{&self.settings.model}).show_ui(ui,|ui|{for model in if self.catalog_matches(&self.settings){self.models.clone()}else{vec![]} {ui.selectable_value(&mut self.settings.model,model.clone(),model);}});
-                        ui.label("Корневая папка проектов");ui.add(egui::TextEdit::singleline(&mut self.settings.workspace).char_limit(2048).desired_width(f32::INFINITY));
+                        ui.label("Корневая папка проектов");ui.add(egui::TextEdit::singleline(&mut self.settings.workspace).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).char_limit(2048).desired_width(f32::INFINITY));
                         if ui.add_enabled(Self::model_configured(&self.settings)&&self.catalog_matches(&self.settings)&&self.models.contains(&self.settings.model),egui::Button::new("Сохранить и продолжить")).clicked(){
                             match crate::boundary::validate(&self.settings.workspace,&self.data){Ok(())=>{let mut config=self.settings.clone();config.setup_complete=true;if self.persist_config(config){self.panel=Panel::None;self.notice="Сервер модели подключён. Необязательные инструменты настраиваются отдельно".into();self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.refresh_gateway();}},Err(e)=>self.notice=e}
                         }
@@ -884,95 +1236,150 @@ impl CandyApp {
             Panel::Settings => {
                 egui::Window::new("Настройки Candy")
                     .open(&mut open)
-                    .default_width(620.0)
-                    .vscroll(true)
-                    .max_height(620.0)
+                    .default_width(620.0_f32.min(window_width))
+                    .max_width(window_width)
+                    .constrain_to(viewport.shrink(16.0))
+                    .vscroll(false)
+                    .default_height(window_height)
+                    .max_height(window_height)
                     .show(ctx, |ui| {
                         if self.rx.is_some() {
                             ui.disable();
                         }
-                        ui.label("Провайдер модели (OpenAI-совместимый URL)");
-                        ui.text_edit_singleline(&mut self.settings.provider);
-                        ui.label("Модель");
-                        ui.text_edit_singleline(&mut self.settings.model);
-                        egui::ComboBox::from_id_salt("settings-model")
-                            .selected_text("Модели проверенного сервера")
-                            .show_ui(ui, |ui| {
-                                for model in if self.catalog_matches(&self.settings) {
-                                    self.models.clone()
-                                } else {
-                                    vec![]
-                                } {
-                                    ui.selectable_value(
-                                        &mut self.settings.model,
-                                        model.clone(),
-                                        model,
-                                    );
-                                }
-                            });
-                        ui.label("Корневая папка проектов");
-                        ui.text_edit_singleline(&mut self.settings.workspace);
-                        ui.label(
+                        let field_height = (ui.available_height() - 100.0)
+                            .min(window_height - 110.0)
+                            .max(140.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("settings-fields")
+                            .max_height(field_height)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.label("Провайдер модели (OpenAI-совместимый URL)");
+                                measured(
+                                    "settings-provider",
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.settings.provider)
+                                            .min_size(egui::vec2(0.0, 34.0))
+                                            .margin(egui::Margin::symmetric(8, 8))
+                                            .desired_width(ui.available_width()),
+                                    ),
+                                );
+                                ui.label("Модель");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.settings.model)
+                                        .min_size(egui::vec2(0.0, 34.0))
+                                        .margin(egui::Margin::symmetric(8, 8))
+                                        .desired_width(ui.available_width()),
+                                );
+                                egui::ComboBox::from_id_salt("settings-model")
+                                    .width(ui.available_width())
+                                    .truncate()
+                                    .selected_text("Модели проверенного сервера")
+                                    .show_ui(ui, |ui| {
+                                        for model in if self.catalog_matches(&self.settings) {
+                                            self.models.clone()
+                                        } else {
+                                            vec![]
+                                        } {
+                                            ui.selectable_value(
+                                                &mut self.settings.model,
+                                                model.clone(),
+                                                model,
+                                            );
+                                        }
+                                    });
+                                ui.label("Корневая папка проектов");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.settings.workspace)
+                                        .min_size(egui::vec2(0.0, 34.0))
+                                        .margin(egui::Margin::symmetric(8, 8))
+                                        .desired_width(ui.available_width()),
+                                );
+                                ui.label(
                             "Изолированные инструменты (локальный шлюз, необязательно для чата)",
                         );
-                        ui.text_edit_singleline(&mut self.settings.gateway);
-                        ui.label(&self.gateway_status);
-                        if ui.button("Проверить локальный шлюз").clicked() {
-                            if self.settings.gateway != self.state.config.gateway {
-                                self.gateway_status = "Сначала сохраните новый адрес шлюза".into();
-                            } else {
-                                self.refresh_gateway();
-                            }
-                        }
-                        ui.label(
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.settings.gateway)
+                                        .min_size(egui::vec2(0.0, 34.0))
+                                        .margin(egui::Margin::symmetric(8, 8))
+                                        .desired_width(ui.available_width()),
+                                );
+                                ui.label(&self.gateway_status);
+                                if ui.button("Проверить локальный шлюз").clicked()
+                                {
+                                    if self.settings.gateway != self.state.config.gateway {
+                                        self.gateway_status =
+                                            "Сначала сохраните новый адрес шлюза".into();
+                                    } else {
+                                        self.refresh_gateway();
+                                    }
+                                }
+                                ui.label(
                             "Файл API-ключа (необязательно; сам ключ не сохраняется в истории)",
                         );
-                        ui.text_edit_singleline(&mut self.settings.api_key_file);
-                        ui.horizontal(|ui| {
-                            ui.label("Максимум токенов");
-                            ui.add(
-                                egui::DragValue::new(&mut self.settings.max_tokens)
-                                    .range(1..=32768),
-                            );
-                            ui.label("Температура");
-                            ui.add(
-                                egui::DragValue::new(&mut self.settings.temperature)
-                                    .range(0.0..=2.0)
-                                    .speed(0.05),
-                            );
-                        });
-                        ui.checkbox(
-                            &mut self.settings.auto_updates,
-                            "Проверять подписанные обновления",
-                        );
-                        ui.label(&self.update_status);
-                        if ui
-                            .add_enabled(
-                                self.update_rx.is_none(),
-                                egui::Button::new("Проверить обновления сейчас"),
-                            )
-                            .clicked()
-                        {
-                            self.check_update();
-                        }
-                        if ui
-                            .add_enabled(
-                                self.rx.is_none(),
-                                egui::Button::new("Запустить установленные локальные службы"),
-                            )
-                            .clicked()
-                        {
-                            let (tx, rx) = mpsc::channel();
-                            self.rx = Some(rx);
-                            thread::spawn(move || {
-                                let result = services::start_existing()
-                                    .map(|message| json!({"message":message}));
-                                let _ = tx.send(Reply::Tool(result));
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.settings.api_key_file)
+                                        .min_size(egui::vec2(0.0, 34.0))
+                                        .margin(egui::Margin::symmetric(8, 8))
+                                        .desired_width(ui.available_width()),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Максимум токенов");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.settings.max_tokens)
+                                            .range(1..=32768),
+                                    );
+                                    ui.label("Температура");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.settings.temperature)
+                                            .range(0.0..=2.0)
+                                            .speed(0.05),
+                                    );
+                                });
+                                ui.checkbox(
+                                    &mut self.settings.auto_updates,
+                                    "Проверять подписанные обновления",
+                                );
+                                ui.label(&self.update_status);
+                                if ui
+                                    .add_enabled(
+                                        self.update_rx.is_none(),
+                                        egui::Button::new("Проверить обновления сейчас"),
+                                    )
+                                    .clicked()
+                                {
+                                    self.check_update();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.rx.is_none(),
+                                        egui::Button::new(
+                                            "Запустить установленные локальные службы",
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    let (tx, rx) = mpsc::channel();
+                                    self.rx = Some(rx);
+                                    thread::spawn(move || {
+                                        let result = services::start_existing()
+                                            .map(|message| json!({"message":message}));
+                                        let _ = tx.send(Reply::Tool(result));
+                                    });
+                                    self.notice = "Запуск локальных служб…".into();
+                                }
                             });
-                            self.notice = "Запуск локальных служб…".into();
-                        }
-                        ui.horizontal(|ui| {
-                            if ui.button("Сохранить настройки").clicked() {
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            if measured(
+                                "settings-save",
+                                ui.add_sized(
+                                    [190.0, 34.0],
+                                    egui::Button::new("Сохранить настройки"),
+                                ),
+                            )
+                            .clicked()
+                            {
                                 match crate::boundary::validate(
                                     &self.settings.workspace,
                                     &self.data,
@@ -992,7 +1399,15 @@ impl CandyApp {
                                     Err(e) => self.notice = e,
                                 }
                             }
-                            if ui.button("Обновить список моделей").clicked() {
+                            if measured(
+                                "settings-refresh",
+                                ui.add_sized(
+                                    [220.0, 34.0],
+                                    egui::Button::new("Обновить список моделей"),
+                                ),
+                            )
+                            .clicked()
+                            {
                                 self.refresh_models();
                             }
                         });
@@ -1001,9 +1416,11 @@ impl CandyApp {
             Panel::Rules => {
                 egui::Window::new("Правила и режимы")
                     .open(&mut open)
-                    .default_width(660.0)
+                    .default_width(660.0_f32.min(window_width))
+                    .max_width(window_width)
+                    .constrain_to(viewport.shrink(16.0))
                     .vscroll(true)
-                    .max_height(620.0)
+                    .max_height(window_height)
                     .show(ctx, |ui| {
                         if self.rx.is_some() {
                             ui.disable();
@@ -1015,9 +1432,12 @@ impl CandyApp {
                                 .desired_rows(9)
                                 .desired_width(f32::INFINITY),
                         );
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.add(
-                                egui::TextEdit::singleline(&mut self.profile_name).char_limit(80),
+                                egui::TextEdit::singleline(&mut self.profile_name)
+                                    .min_size(egui::vec2(0.0, 34.0))
+                                    .margin(egui::Margin::symmetric(8, 8))
+                                    .char_limit(80),
                             );
                             if ui.button("Сохранить свой режим").clicked() {
                                 if self.profile_name.trim().is_empty() {
@@ -1036,7 +1456,7 @@ impl CandyApp {
                             }
                         });
                         for p in self.state.prefs.profiles.clone() {
-                            if ui.button(&p.name).clicked() {
+                            if ui.add(egui::Button::new(&p.name).truncate()).clicked() {
                                 self.state.prefs.rules = p.rules;
                                 self.state.prefs.mode = p.base_mode;
                                 self.save();
@@ -1051,9 +1471,11 @@ impl CandyApp {
             Panel::Sessions => {
                 egui::Window::new("Сессии и восстановление")
                     .open(&mut open)
-                    .default_width(720.0)
+                    .default_width(720.0_f32.min(window_width))
+                    .max_width(window_width)
+                    .constrain_to(viewport.shrink(16.0))
                     .vscroll(true)
-                    .max_height(620.0)
+                    .max_height(window_height)
                     .show(ctx, |ui| {
                         if self.rx.is_some() {
                             ui.disable();
@@ -1066,7 +1488,7 @@ impl CandyApp {
                         ui.separator();
                         ui.label("Снимки");
                         for s in self.state.snapshots.clone() {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(s.name.as_deref().unwrap_or(&s.dialog.title));
                                 ui.label(RichText::new(&s.date).small().weak());
                                 if ui.button("Восстановить").clicked() {
@@ -1080,7 +1502,7 @@ impl CandyApp {
                         ui.separator();
                         ui.label("Корзина диалогов");
                         for s in self.state.trash.clone() {
-                            ui.horizontal(|ui| {
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(&s.dialog.title);
                                 if ui.button("Восстановить").clicked() {
                                     match state::restore(&mut self.state, &s) {
@@ -1094,9 +1516,11 @@ impl CandyApp {
                         ui.label("Файл полной резервной копии JSON");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.import_path)
+                                .min_size(egui::vec2(0.0, 34.0))
+                                .margin(egui::Margin::symmetric(8, 8))
                                 .desired_width(f32::INFINITY),
                         );
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             if ui.button("Объединить из файла").clicked() {
                                 match state::import_backup(
                                     &mut self.state,
@@ -1130,16 +1554,16 @@ impl CandyApp {
                     });
             }
             Panel::Files => {
-                egui::Window::new("Файлы проекта").open(&mut open).default_width(760.0).vscroll(true).max_height(620.0).show(ctx,|ui|{if self.rx.is_some(){ui.disable();}ui.label(&self.state.config.workspace);ui.horizontal(|ui|{ui.add(egui::TextEdit::singleline(&mut self.file_path).desired_width(520.0));if ui.button("Показать").clicked(){self.read_files();}});ui.horizontal(|ui|{ui.add(egui::TextEdit::singleline(&mut self.new_project).hint_text("Название новой папки"));if ui.button("Создать папку проекта").clicked(){let name=self.new_project.trim().to_owned();if name.is_empty()||name.contains(['/', '\\']){self.file_note="Введите одно название папки".into();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"mkdir","path":name})){Ok(_)=>{self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.select_project(&name);self.file_path=name;self.read_files();},Err(e)=>self.file_note=e}}}});egui::ScrollArea::vertical().id_salt("file-list").max_height(190.0).show(ui,|ui|{for e in self.file_entries.clone(){let name=e["name"].as_str().unwrap_or("");let kind=e["kind"].as_str().unwrap_or("");if ui.button(format!("{}  {}",if kind=="directory"{"Папка"}else{"Файл"},name)).clicked(){let p=if self.file_path=="."{name.into()}else{format!("{}/{}",self.file_path,name)};if kind=="directory"{self.file_path=p;self.read_files();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"read","path":p})){Ok(v)=>{self.file_path=p;self.file_content=v["content"].as_str().unwrap_or("").into();self.file_entries.clear();},Err(e)=>self.file_note=e}}}}});ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(12).desired_width(f32::INFINITY));ui.horizontal(|ui|{if ui.button("Записать файл").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"write","path":self.file_path,"content":self.file_content})){Ok(_)=>self.file_note="Файл записан".into(),Err(e)=>self.file_note=e}}if ui.button("Переместить в корзину файлов").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"delete","path":self.file_path})){Ok(_)=>{self.file_note="Перемещено в корзину файлов".into();self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();},Err(e)=>self.file_note=e}}});ui.label(&self.file_note);});
+                egui::Window::new("Файлы проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{if self.rx.is_some(){ui.disable();}ui.label(&self.state.config.workspace);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.file_path).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(360.0)));if ui.button("Показать").clicked(){self.read_files();}});ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.new_project).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).hint_text("Название новой папки"));if ui.button("Создать папку проекта").clicked(){let name=self.new_project.trim().to_owned();if name.is_empty()||name.contains(['/', '\\']){self.file_note="Введите одно название папки".into();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"mkdir","path":name})){Ok(_)=>{self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.select_project(&name);self.file_path=name;self.read_files();},Err(e)=>self.file_note=e}}}});egui::ScrollArea::vertical().id_salt("file-list").max_height(190.0).show(ui,|ui|{for e in self.file_entries.clone(){let name=e["name"].as_str().unwrap_or("");let kind=e["kind"].as_str().unwrap_or("");if ui.add_sized([ui.available_width(),34.0],egui::Button::new(format!("{}  {}",if kind=="directory"{"Папка"}else{"Файл"},name)).truncate()).clicked(){let p=if self.file_path=="."{name.into()}else{format!("{}/{}",self.file_path,name)};if kind=="directory"{self.file_path=p;self.read_files();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"read","path":p})){Ok(v)=>{self.file_path=p;self.file_content=v["content"].as_str().unwrap_or("").into();self.file_entries.clear();},Err(e)=>self.file_note=e}}}}});ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(12).desired_width(f32::INFINITY));ui.horizontal_wrapped(|ui|{if ui.button("Записать файл").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"write","path":self.file_path,"content":self.file_content})){Ok(_)=>self.file_note="Файл записан".into(),Err(e)=>self.file_note=e}}if ui.button("Переместить в корзину файлов").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"delete","path":self.file_path})){Ok(_)=>{self.file_note="Перемещено в корзину файлов".into();self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();},Err(e)=>self.file_note=e}}});ui.label(&self.file_note);});
             }
             Panel::Browser => {
-                egui::Window::new("Изолированный браузер сайта").open(&mut open).default_width(850.0).vscroll(true).max_height(620.0).show(ctx,|ui|{ui.label("Собственный Chromium без профиля и входов пользовательского браузера.");ui.label(&self.gateway_status);ui.horizontal(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_url).desired_width(600.0));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Открыть сайт")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.browser_ticket=None;self.browser_image=None;self.gateway("browser",json!({"action":"open","url":self.browser_url}));}});ui.horizontal_wrapped(|ui|{for(label,action)in[("Текст страницы","snapshot"),("HTML / DOM","html"),("Консоль","console"),("Сеть","network"),("Показатели","performance"),("Скриншот","screenshot")]{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new(label)).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":action}));}}});ui.collapsing("Ручное действие на странице",|ui|{ui.label("Действия могут менять данные сайта. Проверьте код или селектор перед применением.");ui.horizontal(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_selector).hint_text("CSS-селектор кнопки").char_limit(500).desired_width(520.0));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить клик")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_click","selector":self.browser_selector}));}});ui.add(egui::TextEdit::multiline(&mut self.browser_script).hint_text("JavaScript для текущей страницы").font(egui::TextStyle::Monospace).char_limit(8000).desired_rows(3).desired_width(f32::INFINITY));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить JavaScript")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_js","script":self.browser_script}));}if let Some(ticket)=self.browser_ticket.clone(){ui.separator();ui.label("Подготовленное действие:");ui.code(&self.browser_preview);ui.horizontal(|ui|{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Применить это действие")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"apply","ticket":ticket}));}if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Отклонить")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"discard","ticket":ticket}));}});}});egui::ScrollArea::vertical().id_salt("browser-output").max_height(480.0).show(ui,|ui|{if let Some(image)=&self.browser_image{ui.add(egui::Image::new(image).fit_to_exact_size(egui::vec2(750.0,468.0)));}ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
+                egui::Window::new("Изолированный браузер сайта").open(&mut open).default_width(850.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{ui.label("Собственный Chromium без профиля и входов пользовательского браузера.");ui.label(&self.gateway_status);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_url).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(480.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Открыть сайт")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.browser_ticket=None;self.browser_image=None;self.gateway("browser",json!({"action":"open","url":self.browser_url}));}});ui.horizontal_wrapped(|ui|{for(label,action)in[("Текст страницы","snapshot"),("HTML / DOM","html"),("Консоль","console"),("Сеть","network"),("Показатели","performance"),("Скриншот","screenshot")]{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new(label)).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":action}));}}});ui.collapsing("Ручное действие на странице",|ui|{ui.label("Действия могут менять данные сайта. Проверьте код или селектор перед применением.");ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_selector).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).hint_text("CSS-селектор кнопки").char_limit(500).desired_width(ui.available_width().min(360.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить клик")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_click","selector":self.browser_selector}));}});ui.add(egui::TextEdit::multiline(&mut self.browser_script).hint_text("JavaScript для текущей страницы").font(egui::TextStyle::Monospace).char_limit(8000).desired_rows(3).desired_width(f32::INFINITY));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить JavaScript")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_js","script":self.browser_script}));}if let Some(ticket)=self.browser_ticket.clone(){ui.separator();ui.label("Подготовленное действие:");ui.code(&self.browser_preview);ui.horizontal_wrapped(|ui|{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Применить это действие")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"apply","ticket":ticket}));}if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Отклонить")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"discard","ticket":ticket}));}});}});egui::ScrollArea::vertical().id_salt("browser-output").max_height(480.0).show(ui,|ui|{if let Some(image)=&self.browser_image{ui.add(egui::Image::new(image).fit_to_exact_size(egui::vec2(ui.available_width().min(750.0),ui.available_width().min(750.0)*0.624)));}ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
             }
             Panel::Run => {
-                egui::Window::new("Запуск и проверка проекта").open(&mut open).default_width(760.0).vscroll(true).max_height(620.0).show(ctx,|ui|{ui.label(format!("Проект: {}",self.project().unwrap_or_else(||"сначала выберите проект".into())));ui.label("Код исполняется в изолированной копии через локальный шлюз инструментов.");ui.label(&self.gateway_status);ui.horizontal(|ui|{egui::ComboBox::from_id_salt("runtime").selected_text(&self.run_runtime).show_ui(ui,|ui|{for x in["python","node","typescript","go","rust"]{ui.selectable_value(&mut self.run_runtime,x.into(),x);}});egui::ComboBox::from_id_salt("run-task").selected_text(&self.run_task).show_ui(ui,|ui|{for x in["check","test","script"]{ui.selectable_value(&mut self.run_task,x.into(),x);}});ui.text_edit_singleline(&mut self.run_entry);});if ui.add_enabled(self.rx.is_none()&&self.gateway_runner&&self.project().is_some(),egui::Button::new("Запустить проверку")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("run",json!({"runtime":self.run_runtime,"task":self.run_task,"project":self.project(),"entry":self.run_entry,"args":[]}));}egui::ScrollArea::vertical().max_height(400.0).show(ui,|ui|{ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
+                egui::Window::new("Запуск и проверка проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{ui.label(format!("Проект: {}",self.project().unwrap_or_else(||"сначала выберите проект".into())));ui.label("Код исполняется в изолированной копии через локальный шлюз инструментов.");ui.label(&self.gateway_status);ui.horizontal_wrapped(|ui|{egui::ComboBox::from_id_salt("runtime").selected_text(&self.run_runtime).show_ui(ui,|ui|{for x in["python","node","typescript","go","rust"]{ui.selectable_value(&mut self.run_runtime,x.into(),x);}});egui::ComboBox::from_id_salt("run-task").selected_text(&self.run_task).show_ui(ui,|ui|{for x in["check","test","script"]{ui.selectable_value(&mut self.run_task,x.into(),x);}});ui.add(egui::TextEdit::singleline(&mut self.run_entry).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width()));});if ui.add_enabled(self.rx.is_none()&&self.gateway_runner&&self.project().is_some(),egui::Button::new("Запустить проверку")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("run",json!({"runtime":self.run_runtime,"task":self.run_task,"project":self.project(),"entry":self.run_entry,"args":[]}));}egui::ScrollArea::vertical().max_height(400.0).show(ui,|ui|{ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
             }
             Panel::About => {
-                egui::Window::new("Candy от MintCandy").open(&mut open).default_width(500.0).show(ctx,|ui|{ui.heading("Candy");ui.label(format!("Нативное приложение на Rust · v{}",env!("CARGO_PKG_VERSION")));ui.label("Интерфейс работает в своём окне, без HTML, WebView и профиля пользовательского браузера.");ui.label("Экосистема MintCandy");ui.horizontal(|ui|{for domain in["https://mintcandy.pro","https://mintcandy.ru"]{if ui.button(domain).clicked(){self.browser_url=domain.into();self.panel=Panel::Browser;}}});ui.label("Модель, папка проектов и шлюз инструментов меняются в настройках. Чаты, правила и сессии сохраняются отдельно от файлов приложения.");});
+                egui::Window::new("Candy от MintCandy").open(&mut open).default_width(500.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).show(ctx,|ui|{ui.heading("Candy");ui.label(format!("Нативное приложение на Rust · v{}",env!("CARGO_PKG_VERSION")));ui.label("Интерфейс работает в своём окне, без HTML, WebView и профиля пользовательского браузера.");ui.label("Экосистема MintCandy");ui.horizontal_wrapped(|ui|{for domain in["https://mintcandy.pro","https://mintcandy.ru"]{if ui.button(domain).clicked(){self.browser_url=domain.into();self.panel=Panel::Browser;}}});ui.label("Модель, папка проектов и шлюз инструментов меняются в настройках. Чаты, правила и сессии сохраняются отдельно от файлов приложения.");});
             }
             Panel::None => {}
         }
@@ -1150,19 +1574,23 @@ impl CandyApp {
             let mut visible = true;
             egui::Window::new("Имя сохраняемой сессии")
                 .open(&mut visible)
-                .default_width(620.0)
+                .default_width(620.0_f32.min(window_width))
+                .max_width(window_width)
+                .constrain_to(viewport.shrink(16.0))
                 .vscroll(true)
-                .max_height(620.0)
+                .max_height(window_height)
                 .show(ctx, |ui| {
                     if self.rx.is_some() {
                         ui.disable();
                     }
                     ui.add(
                         egui::TextEdit::singleline(&mut self.session_name)
+                            .min_size(egui::vec2(0.0, 34.0))
+                            .margin(egui::Margin::symmetric(8, 8))
                             .char_limit(100)
                             .desired_width(f32::INFINITY),
                     );
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button("Сохранить снимок").clicked() {
                             match state::save_snapshot(&mut self.state, &self.session_name) {
                                 Ok(()) => {
@@ -1189,7 +1617,7 @@ impl CandyApp {
                         ui.disable();
                     }
                     ui.label("Диалог можно восстановить в разделе сессий.");
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button("В корзину").clicked() {
                             match state::delete_dialog(&mut self.state, &id) {
                                 Ok(()) => self.save(),
@@ -1211,7 +1639,9 @@ fn configure_theme(ctx: &egui::Context) {
     let mut style = egui::Style::default();
     style.visuals = egui::Visuals::dark();
     style.spacing.item_spacing = egui::vec2(10.0, 10.0);
-    style.spacing.button_padding = egui::vec2(12.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    style.spacing.interact_size.y = 34.0;
+    style.spacing.text_edit_width = 260.0;
     style.visuals.panel_fill = Color32::from_rgb(25, 26, 27);
     style.visuals.window_fill = Color32::from_rgb(31, 33, 35);
     style.visuals.extreme_bg_color = Color32::from_rgb(32, 34, 36);
@@ -1418,6 +1848,269 @@ mod first_run_tests {
             assert!(!output.shapes.is_empty());
             assert!(ctx.used_rect().width() <= 1001.0, "setup window overflow");
             assert!(app.rx.is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+mod compact_layout_tests {
+    use super::*;
+    const DELIMITER: &str = "\n\n---\n\n**Ответ модели (может содержать неточности):**\n\n";
+    fn ledger(errors: usize) -> String {
+        format!("**Журнал инструментов Candy**\n\nПодтверждённые изменения файлов: 1. Завершённые запуски: 0. Чтение данных: 1. Ошибки/отказы: {}.\n\n{}",errors,"- Файлы: чтение: проверено\n".repeat(40))
+    }
+    fn app(ctx: &egui::Context) -> CandyApp {
+        let mut s = State::default();
+        s.config.auto_updates = false;
+        s.config.setup_complete = true;
+        CandyApp::create(ctx, PathBuf::from("unused-layout-data"), s, false)
+    }
+    fn input(width: f32, height: f32) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, height),
+            )),
+            ..Default::default()
+        }
+    }
+    fn dpi_input(width: f32, height: f32, dpi: f32) -> egui::RawInput {
+        let mut raw = input(width, height);
+        raw.viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(dpi);
+        raw
+    }
+    fn rect(ctx: &egui::Context, key: &str) -> egui::Rect {
+        ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new(key)))
+            .unwrap()
+    }
+    #[test]
+    fn evidence_presentation_splits_only_the_first_anchored_delimiter() {
+        let nested = format!(
+            "Модель цитирует **Журнал инструментов Candy**{}это часть её текста",
+            DELIMITER
+        );
+        let raw = format!("{}{}{}", ledger(2), DELIMITER, nested);
+        let view = evidence_view(&raw).unwrap();
+        assert_eq!(view.model, nested);
+        assert!(view.warning && view.summary.contains("Ошибки: 2"));
+        assert!(evidence_view(&format!("Цитата: {}", raw)).is_none());
+        assert!(evidence_view(&format!("Обычный ответ{}text", DELIMITER)).is_none());
+        let mut note = ledger(0);
+        note.push_str("\n\n**Сообщение приложения:** HTTP 500");
+        let noted = format!("{}{}text", note, DELIMITER);
+        assert!(evidence_view(&noted).unwrap().warning);
+        let no_tools=format!("**Проверка действий Candy:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.{}Обычный ответ",DELIMITER);
+        let view = evidence_view(&no_tools).unwrap();
+        assert_eq!(view.summary, "Без действий");
+        assert!(!view.warning);
+    }
+    #[test]
+    fn evidence_is_collapsed_but_error_badge_is_visible() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        let text = format!("{}{}Текст модели", ledger(3), DELIMITER);
+        let mut height = 0.0;
+        let mut visible = String::new();
+        for _ in 0..3 {
+            let output = ctx.run(input(760.0, 520.0), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let start = ui.cursor().min.y;
+                    app.markdown(ui, "evidence-test", &text);
+                    height = ui.cursor().min.y - start;
+                });
+            });
+            visible = output
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let egui::epaint::Shape::Text(t) = &s.shape {
+                        Some(t.galley.text())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        assert!(
+            height < 150.0,
+            "collapsed evidence consumed {height} points"
+        );
+        assert!(visible.contains("Ошибки: 3"));
+        assert!(!visible.contains("Файлы: чтение: проверено"));
+        assert!(visible.contains("Текст модели"));
+    }
+    #[test]
+    fn compact_controls_are_aligned_visible_and_composer_is_bounded() {
+        for (width, height) in [(760.0, 520.0), (1000.0, 640.0), (1280.0, 820.0)] {
+            for dpi in [1.0, 1.5] {
+                let ctx = egui::Context::default();
+                let mut app = app(&ctx);
+                app.draft = "длинная строка проекта\n".repeat(30);
+                let mut composer_height = 0.0;
+                for _ in 0..3 {
+                    let _ = ctx.run(dpi_input(width, height, dpi), |ctx| {
+                        app.sidebar(ctx);
+                        app.composer(ctx);
+                        composer_height = height - ctx.available_rect().max.y;
+                        app.central(ctx);
+                    });
+                }
+                assert!(
+                    composer_height < 240.0,
+                    "composer too tall at {width} {dpi}: {composer_height}"
+                );
+                let controls = [
+                    "composer-agent",
+                    "composer-model",
+                    "composer-send",
+                    "sidebar-settings",
+                    "sidebar-sessions",
+                    "sidebar-about",
+                    "header-tools",
+                ];
+                for key in controls {
+                    let r = rect(&ctx, key);
+                    let hit = rect(&ctx, &format!("{key}/interact"));
+                    assert!(r.height() >= 33.9, "short {key}: {r:?}");
+                    assert!(
+                        r.min.x >= 0.0
+                            && r.max.x <= width + 1.0
+                            && r.min.y >= 0.0
+                            && r.max.y <= height + 1.0,
+                        "outside viewport {key}: {r:?}"
+                    );
+                    assert!(
+                        hit.height() >= r.height() - 1.0,
+                        "clipped {key}: {r:?} / {hit:?}"
+                    );
+                }
+                let agent = rect(&ctx, "composer-agent");
+                let model = rect(&ctx, "composer-model");
+                let send = rect(&ctx, "composer-send");
+                assert!((agent.height() - model.height()).abs() < 1.1);
+                assert!((model.height() - send.height()).abs() < 1.1);
+                assert!((agent.center().y - model.center().y).abs() < 1.1);
+                assert!((model.center().y - send.center().y).abs() < 1.1);
+                assert!(agent.max.x <= model.min.x + 1.0 && model.max.x <= send.min.x + 1.0);
+            }
+        }
+    }
+    #[test]
+    fn settings_save_is_visible_without_scrolling_at_all_supported_sizes() {
+        for (width, height) in [(760.0, 520.0), (1000.0, 640.0), (1280.0, 820.0)] {
+            for dpi in [1.0, 1.5] {
+                let ctx = egui::Context::default();
+                let mut app = app(&ctx);
+                app.panel = Panel::Settings;
+                app.settings.provider = "https://example.invalid/v1/".repeat(15);
+                for _ in 0..3 {
+                    let _ = ctx.run(dpi_input(width, height, dpi), |ctx| app.windows(ctx));
+                }
+                assert!(
+                    (rect(&ctx, "settings-provider").height()
+                        - rect(&ctx, "settings-save").height())
+                    .abs()
+                        < 1.1
+                );
+                for key in ["settings-save", "settings-refresh", "settings-provider"] {
+                    let r = rect(&ctx, key);
+                    let hit = rect(&ctx, &format!("{key}/interact"));
+                    assert!(r.height() >= 33.9, "short {key}: {r:?}");
+                    assert!(
+                        r.max.x <= width - 1.0
+                            && r.max.y <= height - 1.0
+                            && r.min.x >= 0.0
+                            && r.min.y >= 0.0,
+                        "offscreen {key} {width} {dpi}: {r:?}"
+                    );
+                    assert!(
+                        hit.height() >= r.height() - 1.0,
+                        "not fully interactive {key} {r:?}/{hit:?}"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn first_frame_busy_long_notice_and_long_draft_remain_interactive() {
+        for (width, height) in [(760.0, 520.0), (1000.0, 640.0), (1280.0, 820.0)] {
+            for mode in ["auto", "manual", "read-only"] {
+                for dpi in [1.0, 1.5] {
+                    let ctx = egui::Context::default();
+                    let mut app = app(&ctx);
+                    app.state.prefs.mode = mode.into();
+                    app.notice = "Ошибка проверки очень длинного проекта: ".repeat(150);
+                    let notice = app.notice.clone();
+                    app.draft = "текст проекта и длинный ввод\n".repeat(80);
+                    let (_tx, rx) = mpsc::channel();
+                    app.rx = Some(rx);
+                    for frame in 0..3 {
+                        let _ = ctx.run(dpi_input(width, height, dpi), |ctx| {
+                            app.sidebar(ctx);
+                            app.composer(ctx);
+                            app.central(ctx);
+                        });
+                        for key in [
+                            "composer-agent",
+                            "composer-model",
+                            "composer-send",
+                            "composer-notice",
+                            "sidebar-about",
+                        ] {
+                            let r = rect(&ctx, key);
+                            let hit = rect(&ctx, &format!("{key}/interact"));
+                            assert!(
+                                r.min.x >= 0.0
+                                    && r.min.y >= 0.0
+                                    && r.max.x <= width + 1.0
+                                    && r.max.y <= height + 1.0,
+                                "{mode}, {dpi}, frame{frame}, {key}: {r:?}"
+                            );
+                            assert!(
+                                hit.height() >= r.height() - 1.0,
+                                "clipped {key} {r:?}/{hit:?}"
+                            );
+                        }
+                        assert_eq!(
+                            app.notice, notice,
+                            "presentation must preserve the full error"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn every_dialog_stays_inside_small_viewport() {
+        for panel in [
+            Panel::Welcome,
+            Panel::Settings,
+            Panel::Rules,
+            Panel::Sessions,
+            Panel::Files,
+            Panel::Browser,
+            Panel::Run,
+            Panel::About,
+        ] {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            app.panel = panel;
+            app.welcome_connect = true;
+            for _ in 0..3 {
+                let _ = ctx.run(input(760.0, 520.0), |ctx| app.windows(ctx));
+            }
+            let used = ctx.used_rect();
+            assert!(
+                used.min.x >= -1.0
+                    && used.min.y >= -1.0
+                    && used.max.x <= 761.0
+                    && used.max.y <= 521.0,
+                "dialog outside viewport: {used:?}"
+            );
         }
     }
 }

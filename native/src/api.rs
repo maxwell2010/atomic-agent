@@ -685,13 +685,32 @@ impl ToolLedger {
                 {
                     self.runs += 1;
                     let code = result["exit_code"].as_i64().unwrap();
-                    if code != 0 {
+                    let mut warnings = Vec::new();
+                    if result.get("timed_out").and_then(Value::as_bool) == Some(true) {
+                        warnings.push("достигнут лимит времени");
+                    }
+                    if result.get("output_limited").and_then(Value::as_bool) == Some(true) {
+                        warnings.push("вывод ограничен");
+                    }
+                    if result
+                        .get("cleanup_error")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| !v.is_empty())
+                    {
+                        warnings.push("ошибка очистки песочницы");
+                    }
+                    if code != 0 || !warnings.is_empty() {
                         self.errors += 1;
                     }
                     format!(
-                        "завершён, код {}{}",
+                        "завершён, код {}{}{}",
                         code,
-                        if code == 0 { "" } else { " (ошибка)" }
+                        if code == 0 { "" } else { " (ошибка)" },
+                        if warnings.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; {}", warnings.join(", "))
+                        }
                     )
                 }
                 "browser_site" if result.get("session").and_then(Value::as_str).is_some() => {
@@ -1204,6 +1223,27 @@ mod tests {
         assert!(answer.contains("Завершённые запуски: 1"));
         assert!(answer.contains("код 1 (ошибка)"));
         assert!(!answer.contains("applied=true"));
+    }
+    #[test]
+    fn runner_limits_and_cleanup_are_visible_even_with_zero_exit_code() {
+        for (flag, value, label) in [
+            ("timed_out", json!(true), "достигнут лимит времени"),
+            ("output_limited", json!(true), "вывод ограничен"),
+            (
+                "cleanup_error",
+                json!("private runtime detail"),
+                "ошибка очистки песочницы",
+            ),
+        ] {
+            let mut result = json!({"done":true,"exit_code":0});
+            result[flag] = value;
+            let mut ledger = ToolLedger::default();
+            ledger.record("run_project", None, &result);
+            let answer = ledger.finish("готово", None);
+            assert_eq!(ledger.errors, 1);
+            assert!(answer.contains(label));
+            assert!(!answer.contains("private runtime detail"));
+        }
     }
     #[test]
     fn tool_evidence_survives_a_later_provider_error() {
