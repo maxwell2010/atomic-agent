@@ -7,6 +7,7 @@ mod services;
 mod state;
 mod task;
 mod types;
+mod ui_theme;
 mod updater;
 mod workspace;
 use std::path::PathBuf;

@@ -6,7 +6,9 @@ FILES=['.dockerignore','proxy_v2.py','security_guard.py','workspace_server.py','
 STATIC=['index.html','chat.css','manage.css','desktop.css','desktop.js','backup.js','model-picker.js','icons/chat.svg','icons/folder.svg','icons/tools.svg','icons/settings.svg','chat.js','agent.js','runner.js','browser.js','manage.js','easy.js','preferences.js','web.js','markdown.js','project-create.js','runtime-config.js']
 OPTIONAL=[]
 # Fixed native source names only: never recurse into Cargo build output or local state.
-NATIVE_FILES=['native/Cargo.toml','native/Dockerfile.build','native/build.rs','native/src/icon.rs','native/src/main.rs','native/src/types.rs','native/src/task.rs','native/src/state.rs','native/src/workspace.rs','native/src/api.rs','native/src/app.rs','native/src/updater.rs','native/src/services.rs','native/src/boundary.rs']
+NATIVE_FILES=['native/Cargo.toml','native/Dockerfile.build','native/build.rs','native/src/icon.rs','native/src/main.rs','native/src/types.rs','native/src/task.rs','native/src/state.rs','native/src/workspace.rs','native/src/api.rs','native/src/app.rs','native/src/updater.rs','native/src/services.rs','native/src/boundary.rs','native/src/ui_theme.rs','native/assets/phosphor/LICENSE','native/assets/phosphor/NOTICE.md']
+# Exact public asset bytes only; other binary files remain excluded.
+NATIVE_BINARY={'native/assets/phosphor/Phosphor.ttf':(488636,'06b91e022b7ee899a63efced879392a74f0bacbda54e4467e9f663220d173a10')}
 BLOCKED_SUFFIXES={'.env','.gguf','.safetensors','.bin','.exe','.dll','.log','.png','.jpg','.jpeg','.ico','.zip','.sqlite','.db'}
 def sha(b):return hashlib.sha256(b).hexdigest()
 def clean(text):
@@ -46,7 +48,7 @@ def build(source,out):
     for relative in ['bootstrap.py','bootstrap-catalog.json','UPDATES.md','RELEASE-NOTES.md','tools/pack_release.py','tools/build_verifier.py','updates/SignatureVerifier.cs']:
         if (META/relative).is_file():payload[relative]=(META/relative).read_bytes()
     payload['tools/build_bundle.py']=pathlib.Path(__file__).read_bytes()
-    for relative in NATIVE_FILES+['native/Cargo.lock']:
+    for relative in NATIVE_FILES+list(NATIVE_BINARY)+['native/Cargo.lock']:
         path=META/relative
         if relative=='native/Cargo.lock' and not path.exists():continue
         if not path.is_file() or path.is_symlink():raise ValueError('Required regular native source missing: '+relative)
@@ -58,6 +60,10 @@ def build(source,out):
         if not test.exists():test=source/'tests'/name
         if test.is_file():payload['src/tests/'+name]=clean(test.read_text(encoding='utf-8-sig')).encode('utf-8')
     for name,data in payload.items():
+        if name in NATIVE_BINARY:
+            expected_size,expected_sha=NATIVE_BINARY[name]
+            if len(data)!=expected_size or sha(data)!=expected_sha or data[:4]!=b'\x00\x01\x00\x00':raise ValueError('Public font integrity mismatch: '+name)
+            continue
         data=data.decode('utf-8-sig').replace('\r\n','\n').replace('\r','\n').encode('utf-8')
         payload[name]=data
         check_private(name,data)

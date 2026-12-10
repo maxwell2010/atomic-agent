@@ -13,6 +13,8 @@ The published Windows ZIP additionally includes the official Python 3.14.11 embe
 
 - Bootstrap Icons 1.11.3 supplies the chat, folder, sliders and gear icons under MIT. Source: https://github.com/twbs/icons/tree/v1.11.3 ; license text is retained in `licenses/bootstrap-icons.txt`.
 
+- The native desktop uses the regular Phosphor Icons 2.1.2 font under MIT. Exact upstream bytes, package integrity and source are recorded in `native/assets/phosphor/NOTICE.md`; the upstream license is retained alongside the font. Source: https://github.com/phosphor-icons/web . The font is embedded locally and makes no network requests.
+
 Native Candy includes Rust library dependencies and embedded egui fonts. `licenses/Rust-dependencies.txt` retains the locked Windows dependency inventory, declared license expressions, full available crate/upstream license notices, the Rust standard-library copyright inventory and Windows GNU runtime notices. This inventory includes conservative build and optional dependencies; it is not a list of libraries proven to be linked. Embedded fonts retain their MIT, OFL-1.1 and Ubuntu-font-1.0 notices. The Rust compiler and Cargo are build tools and are not shipped with Candy.exe. Regenerate and review these notices when Cargo.lock, the target toolchain or bundled fonts change.
 
 No original application license is selected here. The owner should choose it explicitly before public release; upstream licensing does not automatically license newly authored application code.

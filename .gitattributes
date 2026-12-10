@@ -1,2 +1,3 @@
 * text eol=lf
+*.ttf binary
 licenses/Rust-dependencies.txt -whitespace

@@ -205,12 +205,37 @@ pub fn load(dir: &Path) -> Result<State, String> {
     validate(&s)?;
     Ok(s)
 }
+fn save_error(stage: &str, error: impl std::fmt::Display) -> String {
+    format!("Сохранение состояния: {stage}: {error}")
+}
+fn publish_state(temp: &Path, path: &Path) -> std::io::Result<()> {
+    // A reader without FILE_SHARE_DELETE can temporarily block replacement on
+    // Windows. Retry only these sharing/locking errors; never remove the old file.
+    let started = std::time::Instant::now();
+    loop {
+        match fs::rename(temp, path) {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                // MoveFileExW also reports ACCESS_DENIED when an existing
+                // destination reader omits FILE_SHARE_DELETE. Permanent ACL
+                // denial remains an error after this same bounded wait.
+                let transient = cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33));
+                if !transient || started.elapsed() >= std::time::Duration::from_millis(600) {
+                    return Err(error);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+}
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if bytes.len() as u64 > MAX_FILE {
         return Err("Сериализованный файл превышает 128 МиБ; данные не изменены".into());
     }
-    let parent = path.parent().ok_or("Нет каталога")?;
-    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let parent = path
+        .parent()
+        .ok_or("Сохранение состояния: не указан каталог")?;
+    fs::create_dir_all(parent).map_err(|e| save_error("создание каталога", e))?;
     let temp = parent.join(format!(".candy-{}.tmp", id()));
     let result = (|| {
         let mut options = fs::OpenOptions::new();
@@ -220,11 +245,15 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut f = options.open(&temp).map_err(|e| e.to_string())?;
-        f.write_all(bytes).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())?;
+        let mut f = options
+            .open(&temp)
+            .map_err(|e| save_error("создание временного файла", e))?;
+        f.write_all(bytes)
+            .map_err(|e| save_error("запись временного файла", e))?;
+        f.sync_all()
+            .map_err(|e| save_error("синхронизация временного файла", e))?;
         drop(f);
-        fs::rename(&temp, path).map_err(|e| e.to_string())?;
+        publish_state(&temp, path).map_err(|e| save_error("атомарная публикация state.json", e))?;
         Ok(())
     })();
     if result.is_err() {
@@ -233,12 +262,13 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     result
 }
 pub fn save(dir: &Path, state: &State) -> Result<(), String> {
-    validate(state)?;
+    validate(state).map_err(|e| save_error("проверка данных", e))?;
     let path = dir.join("state.json");
     if path.exists() {
-        let _: State = load(dir)?;
+        let _: State = load(dir).map_err(|e| save_error("проверка предыдущего файла", e))?;
         let backups = dir.join("backups");
-        fs::create_dir_all(&backups).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&backups)
+            .map_err(|e| save_error("создание каталога резервных копий", e))?;
         fs::copy(
             &path,
             backups.join(format!(
@@ -247,11 +277,11 @@ pub fn save(dir: &Path, state: &State) -> Result<(), String> {
                 id()
             )),
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| save_error("резервная копия предыдущего файла", e))?;
     }
     atomic_write(
         &path,
-        &serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?,
+        &serde_json::to_vec_pretty(state).map_err(|e| save_error("сериализация", e))?,
     )
 }
 fn same_dialog(a: &Dialog, b: &Dialog) -> bool {
@@ -632,6 +662,72 @@ pub fn save_snapshot(state: &mut State, name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    fn hold_state_reader(path: &Path) -> fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE, deliberately no SHARE_DELETE.
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(path)
+            .unwrap()
+    }
+    #[test]
+    #[cfg(windows)]
+    fn checkpoint_publish_retries_short_windows_reader_lock_and_preserves_backup() {
+        let t = Temp::new();
+        let mut state = with_task();
+        save(&t.0, &state).unwrap();
+        let path = t.0.join("state.json");
+        let old = fs::read(&path).unwrap();
+        let reader = hold_state_reader(&path);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(reader);
+        });
+        state.tasks.values_mut().next().unwrap().phase = "После блокировки".into();
+        save(&t.0, &state).unwrap();
+        release.join().unwrap();
+        assert_eq!(load(&t.0).unwrap().tasks, state.tasks);
+        assert_ne!(fs::read(&path).unwrap(), old);
+        let backups: Vec<_> = fs::read_dir(t.0.join("backups")).unwrap().collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(backups[0].as_ref().unwrap().path()).unwrap(), old);
+    }
+    #[test]
+    #[cfg(windows)]
+    fn checkpoint_publish_persistent_windows_lock_fails_without_losing_old_state() {
+        let t = Temp::new();
+        let mut state = with_task();
+        save(&t.0, &state).unwrap();
+        let path = t.0.join("state.json");
+        let old = fs::read(&path).unwrap();
+        let reader = hold_state_reader(&path);
+        state.tasks.values_mut().next().unwrap().phase = "Не опубликовано".into();
+        let start = std::time::Instant::now();
+        let error = save(&t.0, &state).unwrap_err();
+        assert!(start.elapsed() >= std::time::Duration::from_millis(600));
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
+        assert!(error.contains("атомарная публикация"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), old);
+        assert!(fs::read_dir(&t.0).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")));
+        drop(reader);
+        assert_ne!(load(&t.0).unwrap().tasks, state.tasks);
+    }
+    #[test]
+    fn non_lock_publication_error_keeps_destination_and_removes_temporary_file() {
+        let t = Temp::new();
+        let path = t.0.join("state.json");
+        fs::create_dir(&path).unwrap();
+        let error = atomic_write(&path, b"new state").unwrap_err();
+        assert!(error.contains("атомарная публикация"));
+        assert!(path.is_dir());
+        assert_eq!(fs::read_dir(&t.0).unwrap().count(), 1);
+    }
     fn with_task() -> State {
         let mut s = State::default();
         s.config.workspace = std::env::temp_dir()

@@ -2,11 +2,13 @@ use crate::{
     api, services, state,
     task::{self, TaskCheckpoint, TaskStatus},
     types::*,
+    ui_theme::{self, Icon},
     updater, workspace,
 };
 use eframe::egui::{self, Color32, RichText};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     path::PathBuf,
     sync::{
@@ -159,6 +161,8 @@ pub struct CandyApp {
     state: State,
     draft: String,
     search: String,
+    sidebar_open: bool,
+    brand_texture: egui::TextureHandle,
     notice: String,
     status: String,
     models: Vec<String>,
@@ -209,20 +213,7 @@ impl CandyApp {
     }
     fn create(ctx: &egui::Context, data: PathBuf, mut initial: State, connect: bool) -> Self {
         configure_theme(ctx);
-        if let Ok(win) = std::env::var("WINDIR") {
-            if let Ok(bytes) = std::fs::read(PathBuf::from(win).join("Fonts/segoeui.ttf")) {
-                let mut fonts = egui::FontDefinitions::default();
-                fonts
-                    .font_data
-                    .insert("system-ui".into(), egui::FontData::from_owned(bytes).into());
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Proportional)
-                    .or_default()
-                    .insert(0, "system-ui".into());
-                ctx.set_fonts(fonts);
-            }
-        }
+        ui_theme::install_fonts(ctx);
         if Self::model_configured(&initial.config) {
             initial.config.setup_complete = true;
         }
@@ -239,6 +230,12 @@ impl CandyApp {
             state: initial,
             draft: String::new(),
             search: String::new(),
+            sidebar_open: true,
+            brand_texture: ctx.load_texture(
+                "candy-brand",
+                egui::ColorImage::from_rgba_unmultiplied([48, 48], &crate::icon::rgba(48)),
+                egui::TextureOptions::LINEAR,
+            ),
             notice: String::new(),
             status: initial_status,
             models: vec![],
@@ -421,26 +418,29 @@ impl CandyApp {
                 "Файлы и сессии доступны. Сервер модели можно подключить позже в настройках".into();
         }
     }
-    fn persist_checkpoint(&mut self, id: &str, checkpoint: TaskCheckpoint) -> bool {
+    fn persist_checkpoint(&mut self, id: &str, checkpoint: TaskCheckpoint) -> Result<(), String> {
         let Some(dialog) = self.state.chats.iter().find(|c| c.id == id) else {
-            return false;
+            self.cancel.store(true, Ordering::Relaxed);
+            let error = "Исходный чат задачи отсутствует; сохранение остановлено".to_owned();
+            self.notice = error.clone();
+            return Err(error);
         };
         if !checkpoint.bound_to(&self.state.config, dialog) {
             self.cancel.store(true, Ordering::Relaxed);
             self.notice = "Контекст задачи изменился. Продолжение остановлено; выберите исходный проект или задайте новую цель".into();
-            return false;
+            return Err(self.notice.clone());
         }
         let mut next = self.state.clone();
         next.tasks.insert(id.to_owned(), checkpoint);
         match state::save(&self.data, &next) {
             Ok(()) => {
                 self.state = next;
-                true
+                Ok(())
             }
             Err(error) => {
                 self.cancel.store(true, Ordering::Relaxed);
                 self.notice = format!("Не удалось сохранить контрольную точку. Выполнение остановлено; проверьте доступ и свободное место перед продолжением. {error}");
-                false
+                Err(error)
             }
         }
     }
@@ -452,14 +452,67 @@ impl CandyApp {
             .unwrap_or_default();
         for (id, update) in updates {
             let saved = self.persist_checkpoint(&id, update.task);
-            let _ = update.ack.send(if saved {
-                Ok(())
-            } else {
-                Err("Не удалось сохранить контрольную точку на диск".into())
-            });
-            if !saved {
+            let failed = saved.is_err();
+            let _ = update.ack.send(saved);
+            if failed {
                 break;
             }
+        }
+    }
+    fn request_stop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.status = "Остановка запрошена; ожидаю текущую операцию".into();
+    }
+    fn running_task_banner(&mut self, ui: &mut egui::Ui) {
+        let running = self
+            .checkpoint_rx
+            .as_ref()
+            .filter(|(id, _)| self.rx.is_some() && *id != self.state.active)
+            .and_then(|(id, _)| self.state.chats.iter().find(|c| c.id == *id))
+            .cloned();
+        if let Some(dialog) = running {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::Label::new(format!(
+                        "Выполняется задача в проекте {}",
+                        dialog
+                            .project
+                            .as_deref()
+                            .unwrap_or("без выбранного проекта")
+                    ))
+                    .wrap(),
+                );
+                if measured("running-task-return", ui.button("Вернуться к задаче")).clicked()
+                {
+                    self.state.active = dialog.id;
+                    self.save();
+                }
+            });
+        }
+        if self.notice.contains("сохранить контрольную точку")
+            || self.notice.contains("Сохранение состояния:")
+        {
+            egui::Frame::new()
+                .fill(Color32::from_rgb(62, 40, 30))
+                .inner_margin(8)
+                .corner_radius(8)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("checkpoint-save-error")
+                        .max_height(90.0)
+                        .show(ui, |ui| {
+                            measured(
+                                "checkpoint-save-error",
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&self.notice)
+                                            .color(Color32::from_rgb(255, 202, 151)),
+                                    )
+                                    .wrap(),
+                                ),
+                            );
+                        });
+                });
         }
     }
     fn continue_task(&mut self) {
@@ -486,6 +539,52 @@ impl CandyApp {
         }
         self.draft = "Продолжай по задаче".into();
         self.submit();
+    }
+    fn open_task_document(
+        &mut self,
+        dialog_id: &str,
+        path: &str,
+        expected_hash: &str,
+    ) -> Result<(), String> {
+        let dialog = self
+            .state
+            .chats
+            .iter()
+            .find(|dialog| dialog.id == dialog_id)
+            .ok_or("Чат задачи не найден")?;
+        let checkpoint = self
+            .state
+            .tasks
+            .get(dialog_id)
+            .filter(|task| task.bound_to(&self.state.config, dialog))
+            .ok_or("Контекст документа изменился; выберите исходную задачу")?;
+        if dialog
+            .project
+            .as_ref()
+            .is_some_and(|project| !path.starts_with(&format!("{project}/")))
+            || !checkpoint.evidence.iter().any(|e| {
+                e.tool == "filesystem"
+                    && e.action == "write"
+                    && e.state == "verified"
+                    && e.target == path
+                    && e.sha256.as_deref() == Some(expected_hash)
+            })
+        {
+            return Err("Нет связанной подтверждённой записи этого документа".into());
+        }
+        let result = workspace::tool(
+            &self.state.config.workspace,
+            &json!({"action":"read","path":path}),
+        )?;
+        let content = result["content"].as_str().ok_or("Документ не прочитан")?;
+        if format!("{:x}", Sha256::digest(content.as_bytes())) != expected_hash {
+            return Err("Документ изменился после подтверждения. Откройте его через файлы проекта для проверки".into());
+        }
+        self.file_path = path.into();
+        self.file_content = content.into();
+        self.file_note = "Документ свежепрочитан; SHA256 совпал с записью задачи".into();
+        self.panel = Panel::Files;
+        Ok(())
     }
     fn task_panel(&mut self, ui: &mut egui::Ui) {
         let Some(dialog) = self.active().cloned() else {
@@ -528,11 +627,85 @@ impl CandyApp {
         if !bound {
             ui.add(egui::Label::new("Контекст папки или исходной цели изменился. Старые подтверждения не дают разрешения на действия").wrap());
         }
-        if !checkpoint.phase.is_empty() {
+        if !checkpoint.phase.is_empty()
+            && matches!(
+                checkpoint.status,
+                TaskStatus::Blocked | TaskStatus::Paused | TaskStatus::Cancelled
+            )
+        {
             ui.add(egui::Label::new(&checkpoint.phase).wrap());
         }
         if let Some(inflight) = &checkpoint.inflight {
-            ui.add(egui::Label::new(RichText::new(format!("Операция требует свежей проверки: {} · {}. Автоматический повтор не разрешён",inflight.action,inflight.target)).color(Color32::from_rgb(239,185,112))).wrap());
+            let current = if running {
+                task_action_line(inflight)
+            } else {
+                format!("Результат операции неизвестен: {}. Нужна свежая проверка; автоматический повтор запрещён",inflight.target)
+            };
+            ui.add(
+                egui::Label::new(RichText::new(&current).color(Color32::from_rgb(239, 185, 112)))
+                    .truncate(),
+            )
+            .on_hover_text(current);
+        } else if running {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(if self.cancel.load(Ordering::Relaxed) {
+                    "Остановка запрошена; ожидаю текущую операцию"
+                } else {
+                    "Модель готовит следующий шаг"
+                });
+            });
+        }
+        let mut recent: Vec<_> = checkpoint
+            .evidence
+            .iter()
+            .rev()
+            .filter(|e| e.state != "pending")
+            .take(2)
+            .collect();
+        recent.reverse();
+        for evidence in recent {
+            let line = task_action_line(evidence);
+            ui.add(
+                egui::Label::new(RichText::new(&line).small().color(
+                    if evidence.state == "error" {
+                        Color32::from_rgb(239, 185, 112)
+                    } else {
+                        ui_theme::MUTED
+                    },
+                ))
+                .truncate(),
+            )
+            .on_hover_text(line);
+        }
+        if checkpoint.status == TaskStatus::Review && bound {
+            if let Some(document) = checkpoint.evidence.iter().rev().find(|e| {
+                e.tool == "filesystem"
+                    && e.action == "write"
+                    && e.state == "verified"
+                    && e.sha256.is_some()
+                    && (e.target.to_lowercase().ends_with(".md")
+                        || e.target.to_lowercase().ends_with(".txt"))
+            }) {
+                if measured(
+                    "task-open-document",
+                    ui.add_sized(
+                        [ui.available_width(), 40.0],
+                        egui::Button::new(format!("Открыть {}", document.target)).truncate(),
+                    ),
+                )
+                .on_hover_text(&document.target)
+                .clicked()
+                {
+                    if let Err(error) = self.open_task_document(
+                        &dialog.id,
+                        &document.target,
+                        document.sha256.as_deref().unwrap(),
+                    ) {
+                        self.notice = error;
+                    }
+                }
+            }
         }
         egui::CollapsingHeader::new("Цель и подтверждения задачи").id_salt((&dialog.id,"task-checkpoint")).default_open(false).show(ui,|ui| {
             egui::ScrollArea::vertical().id_salt((&dialog.id,"task-checkpoint-details")).max_height(180.0).show(ui,|ui| {
@@ -656,7 +829,7 @@ impl CandyApp {
                     self.checkpoint_rx = None;
                     match result {
                         Ok(outcome) => {
-                            if !self.persist_checkpoint(&id, outcome.task) { return; }
+                            if self.persist_checkpoint(&id, outcome.task).is_err() { return; }
                             let mut next = self.state.clone();
                             if let Some(c) = next.chats.iter_mut().find(|c| c.id == id) {
                                 if !outcome.text.trim().is_empty() {
@@ -806,7 +979,6 @@ impl CandyApp {
             if !view.model.trim().is_empty()
                 && !(view.note.is_some() && view.model.trim() == "Модель не вернула текст")
             {
-                ui.label(RichText::new("Ответ модели").small().weak());
                 self.markdown_raw(ui, &format!("{id}-model"), view.model);
             }
         } else {
@@ -911,86 +1083,241 @@ impl CandyApp {
         }
     }
     fn chat_row(&mut self, ui: &mut egui::Ui, c: &Dialog) {
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 44.0).max(40.0);
-            let response = ui
-                .add_sized(
-                    [width, 40.0],
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.y = 32.0;
+            ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
+            let selected = c.id == self.state.active;
+            let response = measured(
+                &format!("chat-row-{}", c.id),
+                ui.add_sized(
+                    [ui.available_width(), 32.0],
                     egui::Button::new(&c.title)
-                        .corner_radius(12)
-                        .selected(c.id == self.state.active)
+                        .frame(selected)
+                        .fill(if selected {
+                            Color32::from_rgb(47, 47, 47)
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(7)
                         .truncate(),
-                )
-                .on_hover_text(&c.title);
+                ),
+            )
+            .on_hover_text(&c.title);
             if response.clicked() {
                 self.state.active = c.id.clone();
                 self.save();
             }
-            if ui
-                .add_enabled(self.rx.is_none(), egui::Button::new("×"))
-                .on_hover_text("Переместить диалог в корзину")
+            response.context_menu(|ui| {
+                if measured(
+                    "chat-delete-menu",
+                    ui.add_enabled(
+                        self.rx.is_none(),
+                        egui::Button::new("Удалить чат в корзину"),
+                    ),
+                )
                 .clicked()
-            {
-                self.confirm_delete = Some(c.id.clone());
-            }
+                {
+                    self.confirm_delete = Some(c.id.clone());
+                    ui.close_menu();
+                }
+            });
         });
     }
+    fn new_chat(&mut self) {
+        if self.rx.is_some() {
+            return;
+        }
+        let project = self.project();
+        match state::new_dialog(&mut self.state, project) {
+            Ok(_) => self.save(),
+            Err(error) => self.notice = error,
+        }
+    }
     fn sidebar(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::left("sidebar-v2")
-            .resizable(true)
-            .default_width(290.0)
-            .width_range(250.0..=420.0)
+        egui::SidePanel::left("candy-rail")
+            .exact_width(48.0)
+            .resizable(false)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(27, 30, 32))
-                    .inner_margin(16.0),
+                    .fill(Color32::from_rgb(27, 27, 27))
+                    .inner_margin(4),
+            )
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    if measured(
+                        "sidebar-toggle",
+                        ui_theme::icon_button(
+                            ui,
+                            Icon::Sidebar,
+                            "Показать или скрыть проекты и чаты",
+                            24.0,
+                        ),
+                    )
+                    .clicked()
+                    {
+                        self.sidebar_open = !self.sidebar_open;
+                    }
+                    ui.add_space(8.0);
+                    if ui
+                        .add_enabled_ui(self.rx.is_none(), |ui| {
+                            ui_theme::icon_button(ui, Icon::NewChat, "Новый чат", 24.0)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.new_chat();
+                    }
+                    if ui_theme::icon_button(ui, Icon::Folder, "Файлы и проекты", 24.0).clicked()
+                    {
+                        self.file_path = self.project().unwrap_or_else(|| ".".into());
+                        self.read_files();
+                        self.panel = Panel::Files;
+                    }
+                    if measured(
+                        "sidebar-sessions",
+                        ui_theme::icon_button(ui, Icon::Archive, "Сессии и корзина чатов", 24.0),
+                    )
+                    .clicked()
+                    {
+                        self.panel = Panel::Sessions;
+                    }
+                    if ui
+                        .add_enabled(
+                            self.gateway_browser,
+                            egui::Button::new(ui_theme::icon(Icon::Browser, 24.0))
+                                .frame(false)
+                                .min_size(egui::vec2(40.0, 40.0)),
+                        )
+                        .on_hover_text(if self.gateway_browser {
+                            "Браузер сайта"
+                        } else {
+                            "Подключите локальный шлюз в настройках"
+                        })
+                        .clicked()
+                    {
+                        self.panel = Panel::Browser;
+                    }
+                    if ui
+                        .add_enabled(
+                            self.gateway_runner,
+                            egui::Button::new(ui_theme::icon(Icon::Run, 24.0))
+                                .frame(false)
+                                .min_size(egui::vec2(40.0, 40.0)),
+                        )
+                        .on_hover_text(if self.gateway_runner {
+                            "Запуск кода"
+                        } else {
+                            "Подключите локальный шлюз в настройках"
+                        })
+                        .clicked()
+                    {
+                        self.panel = Panel::Run;
+                    }
+                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                        if measured(
+                            "sidebar-about",
+                            ui.add_sized(
+                                [40.0, 40.0],
+                                egui::ImageButton::new(
+                                    egui::Image::new(&self.brand_texture)
+                                        .fit_to_exact_size(egui::vec2(28.0, 28.0)),
+                                )
+                                .frame(false),
+                            ),
+                        )
+                        .on_hover_text("Candy от MintCandy")
+                        .clicked()
+                        {
+                            self.panel = Panel::About;
+                        }
+                        if measured(
+                            "sidebar-settings",
+                            ui_theme::icon_button(ui, Icon::Settings, "Настройки", 24.0),
+                        )
+                        .clicked()
+                        {
+                            self.settings = self.state.config.clone();
+                            self.panel = Panel::Settings;
+                        }
+                    });
+                });
+            });
+        if !self.sidebar_open {
+            return;
+        }
+        let sidebar_max = (ctx.screen_rect().width() - 48.0 - 440.0).clamp(220.0, 340.0);
+        egui::SidePanel::left("sidebar-projects-v3")
+            .resizable(true)
+            .default_width(264.0_f32.min(sidebar_max))
+            .width_range(220.0..=sidebar_max)
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(27, 27, 27))
+                    .inner_margin(egui::Margin {
+                        left: 8,
+                        right: 10,
+                        top: 12,
+                        bottom: 12,
+                    }),
             )
             .show(ctx, |outer| {
-                // Child content must never enlarge the panel beyond its allocated width.
                 let (rect, _) =
                     outer.allocate_exact_size(outer.available_size(), egui::Sense::hover());
-                let mut child = outer.new_child(
+                let mut ui = outer.new_child(
                     egui::UiBuilder::new()
                         .max_rect(rect)
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
-                child.set_clip_rect(rect);
-                let ui = &mut child;
-                ui.heading("Candy");
-                ui.label(RichText::new("от MintCandy").small().weak());
+                ui.set_clip_rect(rect);
+                ui.spacing_mut().interact_size.y = 32.0;
+                ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Candy").size(19.0).strong());
+                    ui.label(RichText::new("от MintCandy").small().weak());
+                });
                 ui.add_space(12.0);
                 if ui
                     .add_enabled(
                         self.rx.is_none(),
-                        egui::Button::new("+ Новый чат")
-                            .min_size(egui::vec2(ui.available_width(), 40.0)),
+                        egui::Button::new("Новый чат")
+                            .frame(false)
+                            .min_size(egui::vec2(ui.available_width(), 32.0)),
                     )
                     .clicked()
                 {
-                    let p = self.project();
-                    match state::new_dialog(&mut self.state, p) {
-                        Ok(_) => self.save(),
-                        Err(e) => self.notice = e,
-                    }
+                    self.new_chat();
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)
-                        .min_size(egui::vec2(0.0, 40.0))
-                        .margin(egui::Margin::symmetric(8, 8))
-                        .hint_text("Поиск по чатам и проектам")
+                        .hint_text("Поиск")
+                        .margin(egui::Margin::symmetric(8, 5))
                         .desired_width(ui.available_width()),
                 );
-                ui.add_space(10.0);
+                ui.add_space(16.0);
                 egui::ScrollArea::vertical()
-                    .id_salt("project-chat-list-v2")
+                    .id_salt("project-chat-list-v3")
                     .auto_shrink([false, false])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
-                    .max_height((ui.available_height() - 182.0).max(40.0))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Проекты").small().weak());
+                    .max_height((ui.available_height() - 32.0).max(40.0))
+                    .show(&mut ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Проекты").small().weak());
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui_theme::icon_button(ui, Icon::Plus, "Создать проект", 16.0)
+                                        .clicked()
+                                    {
+                                        self.panel = Panel::Files;
+                                        self.new_project.clear();
+                                    }
+                                },
+                            );
+                        });
                         let term = self.search.to_lowercase();
                         for p in self.projects.clone() {
-                            let linked: Vec<Dialog> = self
+                            let linked: Vec<_> = self
                                 .state
                                 .chats
                                 .iter()
@@ -1006,14 +1333,9 @@ impl CandyApp {
                                 continue;
                             }
                             let selected = self.project().as_deref() == Some(&p);
-                            let header =
-                                egui::CollapsingHeader::new(RichText::new(&p).color(if selected {
-                                    Color32::from_rgb(138, 208, 183)
-                                } else {
-                                    Color32::from_rgb(228, 230, 232)
-                                }))
-                                .id_salt(("project", &p))
-                                .show_background(true)
+                            let header = egui::CollapsingHeader::new(&p)
+                                .id_salt(("project-v3", &p))
+                                .show_background(false)
                                 .default_open(selected)
                                 .open(if term.is_empty() { None } else { Some(true) })
                                 .show(ui, |ui| {
@@ -1030,13 +1352,9 @@ impl CandyApp {
                                 self.select_project(&p);
                             }
                         }
-                        ui.add_space(8.0);
-                        if ui.button("+ Создать проект").clicked() {
-                            self.panel = Panel::Files;
-                            self.new_project.clear();
-                        }
-                        ui.add_space(14.0);
+                        ui.add_space(16.0);
                         ui.label(RichText::new("Недавние чаты").small().weak());
+                        ui.add_space(4.0);
                         for c in self.state.chats.clone() {
                             if c.project.is_some()
                                 && self.projects.iter().any(|p| Some(p) == c.project.as_ref())
@@ -1048,35 +1366,6 @@ impl CandyApp {
                             }
                         }
                     });
-                ui.separator();
-                let half = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
-                ui.horizontal(|ui| {
-                    if measured(
-                        "sidebar-settings",
-                        ui.add_sized([half, 40.0], egui::Button::new("Настройки")),
-                    )
-                    .clicked()
-                    {
-                        self.settings = self.state.config.clone();
-                        self.panel = Panel::Settings;
-                    }
-                    if measured(
-                        "sidebar-sessions",
-                        ui.add_sized([half, 40.0], egui::Button::new("Сессии")),
-                    )
-                    .clicked()
-                    {
-                        self.panel = Panel::Sessions;
-                    }
-                });
-                if measured(
-                    "sidebar-about",
-                    ui.add_sized([ui.available_width(), 40.0], egui::Button::new("О Candy")),
-                )
-                .clicked()
-                {
-                    self.panel = Panel::About;
-                }
                 ui.add(
                     egui::Label::new(
                         RichText::new(&self.state.config.workspace)
@@ -1086,19 +1375,11 @@ impl CandyApp {
                     .truncate(),
                 )
                 .on_hover_text(&self.state.config.workspace);
-                ui.label(
-                    RichText::new(format!(
-                        "v{} · Rust · собственное окно",
-                        env!("CARGO_PKG_VERSION")
-                    ))
-                    .size(10.0)
-                    .weak(),
-                );
             });
     }
     fn composer(&mut self, ctx: &egui::Context) {
         let font = egui::TextStyle::Body.resolve(&ctx.style());
-        let available_width = (ctx.available_rect().width() - 32.0).min(920.0);
+        let available_width = (ctx.available_rect().width() - 32.0).min(760.0);
         let line = ctx.fonts(|f| f.row_height(&font));
         let editor_width = (available_width - 24.0 - 16.0).max(40.0);
         let text_height = ctx.fonts(|f| {
@@ -1126,8 +1407,12 @@ impl CandyApp {
                         bottom: 12,
                     }),
             )
-            .show(ctx, |ui| {
-                ui.set_max_width(ui.available_width().min(920.0));
+            .show(ctx, |outer| {
+                let width=outer.available_width().min(760.0);
+                let rect=egui::Rect::from_min_size(outer.min_rect().min+egui::vec2((outer.available_width()-width)/2.0,0.0),egui::vec2(width,outer.available_height()));
+                let mut child=outer.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+                child.set_clip_rect(rect);
+                let ui=&mut child;
                 if !self.notice.is_empty() {
                     let notice = self.notice.clone();
                     let label = format!(
@@ -1154,10 +1439,10 @@ impl CandyApp {
                         ui.spinner();
                         ui.add(
                             egui::Label::new(
-                                self.logs
+                                if self.cancel.load(Ordering::Relaxed) { "Остановка запрошена; ожидаю текущую операцию" } else { self.logs
                                     .last()
                                     .map(String::as_str)
-                                    .unwrap_or("Candy работает"),
+                                    .unwrap_or("Candy работает") },
                             )
                             .truncate(),
                         );
@@ -1165,10 +1450,10 @@ impl CandyApp {
                 }
                 let shortcut = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
                 let mut focused = false;
-                egui::Frame::new()
+                let composer = egui::Frame::new()
                     .fill(Color32::from_rgb(35, 37, 39))
                     .stroke(egui::Stroke::new(1.0_f32, Color32::from_gray(62)))
-                    .corner_radius(16)
+                    .corner_radius(20)
                     .inner_margin(12.0)
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical()
@@ -1192,6 +1477,12 @@ impl CandyApp {
                                 measured("composer-input", r);
                             });
                         ui.horizontal(|ui| {
+                            measured("composer-tools",ui.menu_button(ui_theme::icon(Icon::Plus,20.0),|ui| {
+                                if ui.button("Файлы проекта").clicked(){self.file_path=self.project().unwrap_or_else(||".".into());self.read_files();self.panel=Panel::Files;ui.close_menu();}
+                                if ui.add_enabled(self.gateway_browser,egui::Button::new("Браузер сайта")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.panel=Panel::Browser;ui.close_menu();}
+                                if ui.add_enabled(self.gateway_runner,egui::Button::new("Запуск кода")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.panel=Panel::Run;ui.close_menu();}
+                                if ui.button("Сохранить сессию").clicked(){self.show_snapshot_name=true;ui.close_menu();}
+                            }).response).on_hover_text("Инструменты и сессия");
                             measured(
                                 "composer-agent",
                                 ui.menu_button(
@@ -1241,6 +1532,7 @@ impl CandyApp {
                                 )
                                 .response,
                             );
+                            ui.add_space((ui.available_width()-230.0-56.0).max(0.0));
                             let model_width = (ui.available_width() - 56.0).clamp(70.0, 230.0);
                             let r = egui::ComboBox::from_id_salt("model")
                                 .width(model_width)
@@ -1284,24 +1576,20 @@ impl CandyApp {
                                     if self.rx.is_some() {
                                         if measured(
                                             "composer-send",
-                                            ui.add_sized([40.0, 40.0], egui::Button::new("■")),
+                                            ui.add_sized([40.0, 40.0], egui::Button::new(ui_theme::icon(Icon::Stop,20.0)).frame(false)),
                                         )
-                                        .on_hover_text("Остановить после шага")
+                                        .on_hover_text("Запросить остановку; текущая операция может ещё завершаться")
                                         .clicked()
                                         {
-                                            self.cancel.store(true, Ordering::Relaxed);
+                                            self.request_stop();
                                         }
                                     } else {
-                                        let label = if Self::model_configured(&self.state.config) {
-                                            "↑"
-                                        } else {
-                                            "↗"
-                                        };
+                                        let label = ui_theme::icon(Icon::ArrowUp,20.0);
                                         if measured(
                                             "composer-send",
                                             ui.add_sized(
                                                 [40.0, 40.0],
-                                                egui::Button::new(RichText::new(label).size(14.0)),
+                                                egui::Button::new(label.color(Color32::from_gray(28))).fill(Color32::from_gray(232)).stroke(egui::Stroke::NONE).corner_radius(20),
                                             ),
                                         )
                                         .on_hover_text(
@@ -1320,6 +1608,7 @@ impl CandyApp {
                             );
                         });
                     });
+                measured("composer-container",composer.response);
                 if focused && shortcut {
                     self.submit();
                 }
@@ -1330,7 +1619,12 @@ impl CandyApp {
             .frame(
                 egui::Frame::new()
                     .fill(Color32::from_rgb(25, 25, 25))
-                    .inner_margin(24.0),
+                    .inner_margin(egui::Margin {
+                        left: 20,
+                        right: 20,
+                        top: 10,
+                        bottom: 0,
+                    }),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -1338,14 +1632,18 @@ impl CandyApp {
                         .active()
                         .map(|d| d.title.clone())
                         .unwrap_or_else(|| "Новый чат".into());
+                    let context = self
+                        .project()
+                        .map(|project| format!("{project} / {title}"))
+                        .unwrap_or_else(|| title.clone());
                     ui.add_sized(
-                        [(ui.available_width() - 160.0).max(80.0), 40.0],
-                        egui::Label::new(RichText::new(&title).strong()).truncate(),
+                        [(ui.available_width() - 56.0).max(80.0), 40.0],
+                        egui::Label::new(RichText::new(&context).size(14.0)).truncate(),
                     )
-                    .on_hover_text(title);
+                    .on_hover_text(context);
                     measured(
                         "header-tools",
-                        ui.menu_button("Инструменты", |ui| {
+                        ui.menu_button(ui_theme::icon(Icon::More, 20.0), |ui| {
                             if ui.button("Файлы проекта").clicked() {
                                 self.file_path = self.project().unwrap_or_else(|| ".".into());
                                 self.read_files();
@@ -1375,8 +1673,9 @@ impl CandyApp {
                         .response,
                     );
                 });
+                self.running_task_banner(ui);
                 ui.add(egui::Label::new(RichText::new(&self.status).small().weak()).truncate());
-                ui.separator();
+                ui.add_space(8.0);
                 let messages = self
                     .active()
                     .map(|d| d.messages.clone())
@@ -1384,8 +1683,19 @@ impl CandyApp {
                 egui::ScrollArea::vertical()
                     .id_salt("conversation")
                     .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(900.0));
+                    .show(ui, |outer| {
+                        let width = outer.available_width().min(760.0);
+                        let left = (outer.available_width() - width) / 2.0;
+                        let rect = egui::Rect::from_min_size(
+                            outer.cursor().min + egui::vec2(left, 0.0),
+                            egui::vec2(width, outer.available_height()),
+                        );
+                        let mut content = outer.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(rect)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        let ui = &mut content;
                         self.task_panel(ui);
                         if messages.is_empty() {
                             ui.add_space((ui.available_height() * 0.2).min(60.0));
@@ -1395,21 +1705,32 @@ impl CandyApp {
                         for (index, m) in messages.iter().enumerate() {
                             ui.add_space(16.0);
                             if m.role == "user" {
-                                egui::Frame::new()
-                                    .fill(Color32::from_rgb(44, 44, 44))
-                                    .corner_radius(14)
-                                    .inner_margin(14.0)
-                                    .show(ui, |ui| {
-                                        ui.label(&m.content);
-                                    });
+                                let width = ui.available_width() * 0.84;
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Min),
+                                    |ui| {
+                                        let bubble = egui::Frame::new()
+                                            .fill(Color32::from_rgb(44, 44, 44))
+                                            .corner_radius(18)
+                                            .inner_margin(14.0)
+                                            .show(ui, |ui| {
+                                                ui.set_max_width((width - 28.0).max(40.0));
+                                                ui.add(egui::Label::new(&m.content).wrap());
+                                            });
+                                        measured(&format!("message-user-{index}"), bubble.response);
+                                    },
+                                );
                             } else {
                                 self.markdown(ui, &format!("msg-{index}"), &m.content);
-                                if ui.button("Копировать ответ").clicked() {
+                                if ui_theme::icon_button(ui, Icon::Copy, "Копировать ответ", 16.0)
+                                    .clicked()
+                                {
                                     ctx.copy_text(m.content.clone());
                                 }
                             }
                             ui.add_space(10.0);
                         }
+                        outer.advance_cursor_after_rect(content.min_rect());
                     });
             });
     }
@@ -1846,6 +2167,59 @@ impl CandyApp {
     }
 }
 
+fn task_action_line(evidence: &task::TaskEvidence) -> String {
+    let target = &evidence.target;
+    if evidence.state == "error" {
+        return format!("Ошибка операции · {} · {target}", evidence.action);
+    }
+    if evidence.tool == "run_project" {
+        let (runtime, action) = evidence
+            .action
+            .split_once('/')
+            .unwrap_or((&evidence.action, ""));
+        let name = match runtime {
+            "python" => "Python",
+            "node" => "Node.js",
+            "typescript" => "TypeScript",
+            "go" => "Go",
+            "rust" => "Rust",
+            _ => "песочницы",
+        };
+        if evidence.state == "pending" {
+            return format!("Запуск {name}: ожидаю результат");
+        }
+        if evidence.state == "verified" {
+            return format!(
+                "{} {name} завершён · exit_code=0",
+                if action == "test" {
+                    "Запуск тестов"
+                } else {
+                    "Запуск"
+                }
+            );
+        }
+        return format!("Получен результат запуска {name}; нужна проверка");
+    }
+    let action = match (
+        evidence.tool.as_str(),
+        evidence.action.as_str(),
+        evidence.state.as_str(),
+    ) {
+        ("filesystem", "write", "pending") => "Подготовлена запись",
+        ("filesystem", "delete", "pending") => "Подготовлено удаление",
+        ("filesystem", "mkdir", "pending") => "Подготовлено создание папки",
+        ("filesystem", "write", "verified") => "Сохранён файл",
+        ("filesystem", "delete", "verified") => "Перемещён в корзину",
+        ("filesystem", "mkdir", "verified") => "Создана папка",
+        ("filesystem", "read", _) => "Прочитан файл",
+        ("filesystem", "list", _) => "Прочитан список папки",
+        ("filesystem", "write", "observed") => "Свежепроверена прерванная запись",
+        ("browser_site", _, _) => "Получены данные браузера",
+        ("read_public_page", _, _) => "Прочитана публичная страница",
+        _ => "Получен результат инструмента",
+    };
+    format!("{action} · {target}")
+}
 fn configure_theme(ctx: &egui::Context) {
     ctx.set_theme(egui::ThemePreference::Dark);
     let mut style = egui::Style::default();
@@ -1877,15 +2251,14 @@ fn configure_theme(ctx: &egui::Context) {
     style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(35, 40, 42);
     style.visuals.widgets.inactive.bg_stroke =
         egui::Stroke::new(1.0_f32, Color32::from_rgb(57, 64, 65));
-    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(48, 65, 60);
-    style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(48, 65, 60);
-    style.visuals.widgets.hovered.bg_stroke =
-        egui::Stroke::new(1.0_f32, Color32::from_rgb(85, 125, 108));
-    style.visuals.widgets.active.bg_fill = Color32::from_rgb(56, 67, 65);
-    style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(56, 67, 65);
+    style.visuals.widgets.hovered.bg_fill = Color32::from_gray(53);
+    style.visuals.widgets.hovered.weak_bg_fill = Color32::from_gray(53);
+    style.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_gray(76));
+    style.visuals.widgets.active.bg_fill = Color32::from_gray(60);
+    style.visuals.widgets.active.weak_bg_fill = Color32::from_gray(60);
     style.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, Color32::from_gray(115));
-    style.visuals.widgets.open.bg_fill = Color32::from_rgb(42, 58, 52);
-    style.visuals.widgets.open.weak_bg_fill = Color32::from_rgb(42, 58, 52);
+    style.visuals.widgets.open.bg_fill = Color32::from_gray(46);
+    style.visuals.widgets.open.weak_bg_fill = Color32::from_gray(46);
     style.visuals.widgets.open.bg_stroke =
         egui::Stroke::new(1.0_f32, Color32::from_rgb(85, 125, 108));
     style.visuals.selection.bg_fill = Color32::from_rgb(46, 66, 61);
@@ -1994,13 +2367,269 @@ mod checkpoint_ui_tests {
             })
             .is_ok());
         app.receive_checkpoints();
-        assert!(done
+        let error = done
             .recv_timeout(std::time::Duration::from_secs(1))
             .unwrap()
-            .is_err());
+            .unwrap_err();
+        assert!(error.contains("создание каталога"), "{error}");
+        assert!(app.notice.contains(&error));
         assert!(app.cancel.load(Ordering::Relaxed));
         assert!(app.notice.contains("контрольную точку"));
         assert!(app.state.tasks.is_empty());
+    }
+    #[test]
+    fn checkpoint_ack_saves_original_chat_when_another_chat_is_selected() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        let original = app.state.active.clone();
+        let checkpoint = TaskCheckpoint::new(&app.state.config, app.active().unwrap()).unwrap();
+        state::new_dialog(&mut app.state, None).unwrap();
+        let selected = app.state.active.clone();
+        let (tx, rx) = mpsc::channel();
+        let (ack, done) = mpsc::channel();
+        app.checkpoint_rx = Some((original.clone(), rx));
+        tx.send(api::TaskUpdate {
+            task: checkpoint.clone(),
+            ack,
+        })
+        .unwrap();
+        app.receive_checkpoints();
+        assert!(done
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .unwrap()
+            .is_ok());
+        let saved = state::load(&app.data).unwrap();
+        assert_eq!(saved.active, selected);
+        assert_eq!(saved.tasks.get(&original), Some(&checkpoint));
+        assert!(!saved.tasks.contains_key(&selected));
+    }
+    #[test]
+    fn background_task_return_and_save_error_are_visible_in_small_viewport() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        let original = app.state.active.clone();
+        state::new_dialog(&mut app.state, None).unwrap();
+        let (_tx, rx) = mpsc::channel();
+        app.rx = Some(rx);
+        let (_updates, updates) = mpsc::channel();
+        app.checkpoint_rx = Some((original.clone(), updates));
+        app.notice = "Не удалось сохранить контрольную точку. Сохранение состояния: атомарная публикация state.json: отказано в доступе (os error 5)".into();
+        let _ = ctx.run(frame(vec![]), |ctx| {
+            app.sidebar(ctx);
+            app.composer(ctx);
+            app.central(ctx);
+        });
+        for key in ["running-task-return", "checkpoint-save-error"] {
+            let r = ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::new(key)))
+                .unwrap();
+            assert!(
+                r.min.x >= 0.0 && r.min.y >= 0.0 && r.max.x <= 760.0 && r.max.y <= 520.0,
+                "{key}: {r:?}"
+            );
+        }
+        let pos = ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("running-task-return")))
+            .unwrap()
+            .center();
+        for pressed in [true, false] {
+            let _ = ctx.run(
+                frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ]),
+                |ctx| {
+                    app.sidebar(ctx);
+                    app.composer(ctx);
+                    app.central(ctx);
+                },
+            );
+        }
+        assert_eq!(app.state.active, original);
+        assert!(app.notice.contains("атомарная публикация"));
+    }
+    #[test]
+    fn stop_reports_pending_cancellation_without_claiming_worker_has_finished() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        let (_tx, rx) = mpsc::channel();
+        app.rx = Some(rx);
+        app.request_stop();
+        assert!(app.cancel.load(Ordering::Relaxed));
+        assert!(app.rx.is_some());
+        assert_eq!(app.status, "Остановка запрошена; ожидаю текущую операцию");
+        let _ = ctx.run(frame(vec![]), |ctx| {
+            app.sidebar(ctx);
+            app.composer(ctx);
+            app.central(ctx);
+        });
+        let rect = ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("composer-send")))
+            .unwrap();
+        assert!(rect.max.y <= 520.0);
+    }
+    #[test]
+    fn live_task_card_shows_recorded_facts_pending_operation_and_model_wait() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        let mut checkpoint = TaskCheckpoint::new(&app.state.config, app.active().unwrap()).unwrap();
+        let proof = |tool: &str, action: &str, target: &str, state: &str| task::TaskEvidence {
+            tool: tool.into(),
+            action: action.into(),
+            target: target.into(),
+            state: state.into(),
+            detail: "Фактические metadata инструмента".into(),
+            sha256: None,
+        };
+        checkpoint.evidence = vec![
+            proof("filesystem", "read", "sdk.py", "observed"),
+            proof("run_project", "python/test", "project", "verified"),
+        ];
+        checkpoint.inflight = Some(proof("filesystem", "write", "REPORT.md", "pending"));
+        app.state.tasks.insert(app.state.active.clone(), checkpoint);
+        let (_tx, rx) = mpsc::channel();
+        app.rx = Some(rx);
+        let (_tx, updates) = mpsc::channel();
+        app.checkpoint_rx = Some((app.state.active.clone(), updates));
+        let output = ctx.run(frame(vec![]), |ctx| {
+            app.sidebar(ctx);
+            app.composer(ctx);
+            app.central(ctx);
+        });
+        let text = output
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let egui::epaint::Shape::Text(t) = &s.shape {
+                    Some(t.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for expected in [
+            "Прочитан файл · sdk.py",
+            "Запуск тестов Python завершён · exit_code=0",
+            "Подготовлена запись · REPORT.md",
+        ] {
+            assert!(text.contains(expected), "missing {expected}: {text}");
+        }
+        assert!(!text.contains("100%"));
+        assert!(!text.contains("Модель готовит следующий шаг"));
+        app.state.tasks.get_mut(&app.state.active).unwrap().inflight = None;
+        let output = ctx.run(frame(vec![]), |ctx| {
+            app.sidebar(ctx);
+            app.composer(ctx);
+            app.central(ctx);
+        });
+        assert!(output.shapes.iter().any(|s|matches!(&s.shape,egui::epaint::Shape::Text(t) if t.galley.text().contains("Модель готовит следующий шаг"))));
+    }
+    #[test]
+    fn review_document_opens_in_files_only_after_fresh_bound_hash_check() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        let workspace = PathBuf::from(&app.state.config.workspace);
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(workspace.join("REPORT.md"), "# Report\nVerified result").unwrap();
+        let hash = format!("{:x}", Sha256::digest(b"# Report\nVerified result"));
+        let mut checkpoint = TaskCheckpoint::new(&app.state.config, app.active().unwrap()).unwrap();
+        checkpoint.status = TaskStatus::Review;
+        checkpoint.evidence.push(task::TaskEvidence {
+            tool: "filesystem".into(),
+            action: "write".into(),
+            target: "REPORT.md".into(),
+            state: "verified".into(),
+            detail: "Подтверждена запись".into(),
+            sha256: Some(hash.clone()),
+        });
+        let id = app.state.active.clone();
+        app.state.tasks.insert(id.clone(), checkpoint);
+        app.open_task_document(&id, "REPORT.md", &hash).unwrap();
+        assert!(app.panel == Panel::Files);
+        assert_eq!(app.file_content, "# Report\nVerified result");
+        app.panel = Panel::None;
+        std::fs::write(workspace.join("REPORT.md"), "changed outside task").unwrap();
+        assert!(app
+            .open_task_document(&id, "REPORT.md", &hash)
+            .unwrap_err()
+            .contains("изменился"));
+        assert!(app.panel == Panel::None);
+        assert_eq!(
+            std::fs::read_to_string(workspace.join("REPORT.md")).unwrap(),
+            "changed outside task"
+        );
+    }
+    #[test]
+    #[cfg(windows)]
+    fn checkpoint_disk_ack_waits_for_windows_publish_and_propagates_persistent_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for persistent in [false, true] {
+            let f = Fixture::new();
+            let ctx = egui::Context::default();
+            let mut app = f.app(&ctx);
+            state::save(&app.data, &app.state).unwrap();
+            let path = app.data.join("state.json");
+            let old = std::fs::read(&path).unwrap();
+            let mut reader = Some(
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(3)
+                    .open(&path)
+                    .unwrap(),
+            );
+            let release = if persistent {
+                None
+            } else {
+                let reader = reader.take().unwrap();
+                Some(std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    drop(reader);
+                }))
+            };
+            // In the persistent branch retain the handle across receive_checkpoints.
+            let mut checkpoint =
+                TaskCheckpoint::new(&app.state.config, app.active().unwrap()).unwrap();
+            checkpoint.phase = "Проверка публикации".into();
+            let (tx, rx) = mpsc::channel();
+            let (ack, done) = mpsc::channel();
+            app.checkpoint_rx = Some((app.state.active.clone(), rx));
+            tx.send(api::TaskUpdate {
+                task: checkpoint.clone(),
+                ack,
+            })
+            .unwrap();
+            app.receive_checkpoints();
+            let result = done
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .unwrap();
+            if persistent {
+                assert!(result.unwrap_err().contains("атомарная публикация"));
+                assert!(app.cancel.load(Ordering::Relaxed));
+                assert_eq!(std::fs::read(&path).unwrap(), old);
+                assert!(app.state.tasks.is_empty());
+            } else {
+                assert!(result.is_ok());
+                assert_eq!(
+                    state::load(&app.data).unwrap().tasks.get("checkpoint-test"),
+                    Some(&checkpoint)
+                );
+            }
+            if let Some(release) = release {
+                release.join().unwrap();
+            }
+            drop(reader);
+        }
     }
     #[test]
     fn continuation_reuses_goal_but_new_request_never_inherits_it() {
@@ -2407,7 +3036,12 @@ mod compact_layout_tests {
     }
     #[test]
     fn compact_controls_are_aligned_visible_and_composer_is_bounded() {
-        for (width, height) in [(760.0, 520.0), (1000.0, 640.0), (1280.0, 820.0)] {
+        for (width, height) in [
+            (760.0, 520.0),
+            (1000.0, 640.0),
+            (1280.0, 820.0),
+            (1680.0, 1000.0),
+        ] {
             for dpi in [1.0, 1.5] {
                 let ctx = egui::Context::default();
                 let mut app = app(&ctx);
@@ -2460,6 +3094,158 @@ mod compact_layout_tests {
                 assert!(agent.max.x <= model.min.x + 1.0 && model.max.x <= send.min.x + 1.0);
             }
         }
+    }
+    #[test]
+    fn flat_sidebar_and_centered_composer_keep_real_actions_when_collapsed() {
+        for (width, height) in [(760.0, 520.0), (1280.0, 820.0), (1680.0, 1000.0)] {
+            let ctx = egui::Context::default();
+            let mut app = app(&ctx);
+            app.state.chats.push(Dialog {
+                id: "flat-chat".into(),
+                title: "Короткий чат".into(),
+                messages: vec![
+                    Message {
+                        role: "user".into(),
+                        content: "Короткое сообщение".into(),
+                    },
+                    Message {
+                        role: "assistant".into(),
+                        content: "Обычный ответ без повторного заголовка".into(),
+                    },
+                ],
+                project: None,
+            });
+            app.state.active = "flat-chat".into();
+            let mut central = egui::Rect::NOTHING;
+            for _ in 0..2 {
+                let _ = ctx.run(input(width, height), |ctx| {
+                    app.sidebar(ctx);
+                    central = ctx.available_rect();
+                    app.composer(ctx);
+                    app.central(ctx);
+                });
+            }
+            assert!((rect(&ctx, "chat-row-flat-chat").height() - 32.0).abs() < 1.0);
+            let composer = rect(&ctx, "composer-container");
+            assert!(composer.width() <= 761.0, "{composer:?}");
+            assert!(
+                (composer.center().x - central.center().x).abs() < 2.0,
+                "composer not centered: {composer:?}/{central:?}"
+            );
+            let bubble = rect(&ctx, "message-user-0");
+            assert!(
+                bubble.width() < composer.width() && bubble.max.x <= width - 10.0,
+                "{bubble:?}"
+            );
+            let before = composer.width();
+            let toggle = rect(&ctx, "sidebar-toggle").center();
+            for pressed in [true, false] {
+                let mut raw = input(width, height);
+                raw.events = vec![
+                    egui::Event::PointerMoved(toggle),
+                    egui::Event::PointerButton {
+                        pos: toggle,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ];
+                let _ = ctx.run(raw, |ctx| {
+                    app.sidebar(ctx);
+                    app.composer(ctx);
+                    app.central(ctx);
+                });
+            }
+            assert!(!app.sidebar_open);
+            let _ = ctx.run(input(width, height), |ctx| {
+                app.sidebar(ctx);
+                app.composer(ctx);
+                app.central(ctx);
+            });
+            assert!(rect(&ctx, "composer-container").width() >= before);
+            for key in [
+                "sidebar-settings",
+                "sidebar-sessions",
+                "sidebar-about",
+                "composer-tools",
+                "composer-send",
+            ] {
+                let r = rect(&ctx, key);
+                assert!(
+                    r.min.x >= 0.0 && r.max.x <= width && r.max.y <= height,
+                    "{key}: {r:?}"
+                );
+            }
+            assert_eq!(app.state.active, "flat-chat");
+            assert!(app.confirm_delete.is_none());
+        }
+    }
+    #[test]
+    fn chat_delete_is_available_in_row_menu_without_a_permanent_delete_button() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        app.state.chats.push(Dialog {
+            id: "row-menu".into(),
+            title: "Локальный чат".into(),
+            ..Dialog::default()
+        });
+        let output = ctx.run(input(760.0, 520.0), |ctx| {
+            app.sidebar(ctx);
+            app.composer(ctx);
+            app.central(ctx);
+        });
+        assert!(!output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::epaint::Shape::Text(t) if t.galley.text()=="×")));
+        let pos = rect(&ctx, "chat-row-row-menu").center();
+        for pressed in [true, false] {
+            let mut raw = input(760.0, 520.0);
+            raw.events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ];
+            let _ = ctx.run(raw, |ctx| {
+                app.sidebar(ctx);
+                app.composer(ctx);
+                app.central(ctx);
+            });
+        }
+        // Popup layout is positioned after its first measurement frame.
+        let _ = ctx.run(input(760.0, 520.0), |ctx| {
+            app.sidebar(ctx);
+            app.composer(ctx);
+            app.central(ctx);
+        });
+        let pos = rect(&ctx, "chat-delete-menu").center();
+        for pressed in [true, false] {
+            let mut raw = input(760.0, 520.0);
+            raw.events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ];
+            let _ = ctx.run(raw, |ctx| {
+                app.sidebar(ctx);
+                app.composer(ctx);
+                app.central(ctx);
+            });
+        }
+        assert_eq!(app.confirm_delete.as_deref(), Some("row-menu"));
+        assert_eq!(
+            app.state.chats.len(),
+            1,
+            "opening delete confirmation must not delete data"
+        );
     }
     #[test]
     fn settings_save_is_visible_without_scrolling_at_all_supported_sizes() {

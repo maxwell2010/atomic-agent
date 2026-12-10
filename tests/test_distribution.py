@@ -30,6 +30,21 @@ class DistributionTests(unittest.TestCase):
     def test_manifest_all_hashes(self):
         out=self.export();m=json.loads((out/'manifest.json').read_text())
         for f in m['files']:self.assertEqual(hashlib.sha256((out/f['path']).read_bytes()).hexdigest(),f['sha256'])
+    def test_public_font_remains_byte_exact(self):
+        out=self.export()
+        for name,(size,digest) in b.NATIVE_BINARY.items():
+            data=(out/name).read_bytes()
+            self.assertEqual(len(data),size);self.assertEqual(hashlib.sha256(data).hexdigest(),digest)
+            self.assertEqual(data,(b.META/name).read_bytes())
+    def test_changed_binary_font_rejected_before_export(self):
+        original=pathlib.Path.read_bytes
+        def altered(path):
+            data=original(path)
+            if any(path==b.META/name for name in b.NATIVE_BINARY):return data[:-1]+bytes([data[-1]^1])
+            return data
+        with patch.object(pathlib.Path,'read_bytes',altered),self.assertRaisesRegex(ValueError,'font integrity'):
+            self.export()
+        self.assertFalse((self.base/'export').exists())
     def test_private_source_rejected_before_export(self):
         # Construct a synthetic private path without embedding a personal path in test source.
         (self.source/'proxy_v2.py').write_text('private='+chr(67)+':'+chr(92)+'Users'+chr(92)+'SyntheticOwner')

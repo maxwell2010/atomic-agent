@@ -5,6 +5,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: Build a signed candidate artifact without publishing a release
+        type: boolean
+        default: false
 permissions:
   contents: read
 env:
@@ -64,7 +69,7 @@ jobs:
           cargo +1.100.1 test --locked --manifest-path native/Cargo.toml
           if($LASTEXITCODE -ne 0){throw 'Native desktop tests failed'}
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.candidate)
     needs: test
     runs-on: windows-latest
     permissions:
@@ -78,8 +83,14 @@ jobs:
           python-version: '3.14'
       - name: Verify tag and build package
         shell: pwsh
+        env:
+          CANDY_CANDIDATE: ${{ inputs.candidate }}
         run: |
-          if($env:GITHUB_REF_NAME -ne ('v'+(Get-Content VERSION -Raw).Trim())){throw 'VERSION/tag mismatch'}
+          if($env:GITHUB_REF_TYPE -eq 'tag') {
+            if($env:GITHUB_REF_NAME -ne ('v'+(Get-Content VERSION -Raw).Trim())){throw 'VERSION/tag mismatch'}
+          } elseif($env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or $env:GITHUB_REF_NAME -ne 'main' -or $env:CANDY_CANDIDATE -ne 'true') {
+            throw 'Candidate builds require an explicit main-branch dispatch'
+          }
           rustup toolchain install 1.100.1 --profile minimal
           if($LASTEXITCODE -ne 0){throw 'Pinned Rust toolchain installation failed'}
           cargo +1.100.1 build --locked --release --manifest-path native/Cargo.toml
@@ -102,7 +113,16 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'Signing failed'}
           & updates/crypto.ps1 -Mode verify -KeyFile updates/trusted-key.xml -InputFile $manifest -SignatureFile $signature
           if($LASTEXITCODE -ne 0){throw 'Publisher verification failed'}
+      - name: Keep signed candidate for desktop acceptance
+        if: github.event_name == 'workflow_dispatch' && inputs.candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Candy-candidate-${{ github.sha }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
       - name: Publish stable release
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

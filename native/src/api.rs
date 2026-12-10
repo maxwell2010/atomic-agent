@@ -37,6 +37,29 @@ pub struct TaskUpdate {
     pub task: TaskCheckpoint,
     pub ack: mpsc::Sender<Result<(), String>>,
 }
+fn ack_save_failure(reason: &str) -> String {
+    let clean: String = reason.chars().filter(|c| !c.is_control()).collect();
+    let bounded = if clean.len() <= 160 {
+        clean
+    } else {
+        let head = metadata_text(&clean, 96);
+        let mut bytes = 0;
+        let tail: Vec<_> = clean
+            .chars()
+            .rev()
+            .take_while(|c| {
+                bytes += c.len_utf8();
+                bytes <= 59
+            })
+            .collect();
+        format!(
+            "{} ... {}",
+            head,
+            tail.into_iter().rev().collect::<String>()
+        )
+    };
+    format!("Не удалось сохранить задачу: {}; остановлено", bounded)
+}
 
 fn metadata_text(s: &str, bytes: usize) -> String {
     let mut out = String::new();
@@ -193,7 +216,7 @@ impl EngineState<'_> {
                 .map_err(|_| "Сохранение задачи недоступно; выполнение остановлено")?;
             rx.recv_timeout(Duration::from_secs(10))
                 .map_err(|_| "Сохранение задачи не подтверждено; выполнение остановлено")?
-                .map_err(|_| "Не удалось сохранить задачу; выполнение остановлено")?;
+                .map_err(|reason| ack_save_failure(&reason))?;
         }
         Ok(())
     }
@@ -228,6 +251,16 @@ impl EngineState<'_> {
         let Some(pending) = pending else {
             return Ok(());
         };
+        if pending.tool == "filesystem" {
+            let args = json!({"action":pending.action,"path":pending.target});
+            let scoped = scoped_filesystem_args(
+                self.task.as_ref().and_then(|t| t.project.as_deref()),
+                &args,
+            )?;
+            if scoped["path"] != args["path"] {
+                return Err("Путь незавершённой операции не связан с выбранным проектом; требуется проверка".into());
+            }
+        }
         let observed = if pending.tool == "filesystem" && pending.action == "write" {
             super::workspace::tool(
                 &config.workspace,
@@ -381,10 +414,87 @@ fn trim_context_to(messages: &mut Vec<Value>, base: usize, budget: usize) -> Res
 }
 fn filesystem_path_hint(project: Option<&str>) -> String {
     match project {
-        Some(project)=>format!("Пути filesystem всегда относительны корню рабочей папки, не выбранному проекту. Для файлов выбранного проекта используй полный относительный путь '{project}/имя_файла'. Если префикс '{project}/' уже есть, не добавляй его повторно."),
+        Some(project)=>format!("Чтение, списки и изменения filesystem ограничены только выбранным проектом '{project}'. Полный путь файла относительно рабочей папки: '{project}/имя_файла'. Простое имя файла будет дополнено префиксом проекта; list '.' означает только выбранный проект. Если префикс '{project}/' уже есть, не добавляй его повторно. Соседние проекты недоступны, включая примеры и пути из истории."),
         None=>"Пути filesystem всегда относительны корню рабочей папки. Используй относительный путь файла внутри разрешённой папки.".into()
     }
 }
+
+fn scoped_filesystem_args(project: Option<&str>, args: &Value) -> Result<Value, String> {
+    let Some(project) = project else {
+        return Ok(args.clone());
+    };
+    let invalid = || {
+        "Файловый инструмент ограничен выбранным проектом; путь другого проекта запрещён"
+            .to_string()
+    };
+    if project.is_empty()
+        || matches!(project, "." | "..")
+        || project.contains(['/', '\\', ':'])
+        || project.chars().any(char::is_control)
+    {
+        return Err(invalid());
+    }
+    let path = args["path"]
+        .as_str()
+        .ok_or("Не указан относительный путь")?;
+    let action = args["action"].as_str().unwrap_or("");
+    let normalized = if action == "list" && matches!(path, "" | ".") {
+        project.to_string()
+    } else {
+        if path.is_empty()
+            || path.len() > 1024
+            || path.contains(['\\', ':'])
+            || path.starts_with('/')
+            || path.chars().any(char::is_control)
+            || path
+                .split('/')
+                .any(|p| p.is_empty() || matches!(p, "." | ".."))
+        {
+            return Err(invalid());
+        }
+        if path == project || path.starts_with(&format!("{project}/")) {
+            path.to_string()
+        } else if action != "list" && !path.contains('/') {
+            // Only a bare filename is project-relative; never reinterpret sibling/path.
+            format!("{project}/{path}")
+        } else {
+            return Err(invalid());
+        }
+    };
+    if normalized == project && !matches!(action, "read" | "list") {
+        return Err("Изменять корень выбранного проекта этим инструментом нельзя; укажите путь внутри проекта".into());
+    }
+    let mut scoped = args.clone();
+    scoped
+        .as_object_mut()
+        .ok_or("Некорректные параметры инструмента")?
+        .insert("path".into(), json!(normalized));
+    Ok(scoped)
+}
+
+fn ambiguous_task_reference(dialog: &Dialog) -> bool {
+    dialog
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .is_some_and(|m| {
+            let text = m
+                .content
+                .trim()
+                .trim_end_matches(['.', '!', '?'])
+                .to_lowercase();
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            matches!(
+                text.as_str(),
+                "действуй согласно задаче"
+                    | "делай по задаче"
+                    | "действуй по задаче"
+                    | "делай согласно задаче"
+            )
+        })
+}
+const AMBIGUOUS_TASK: &str = "Не определена цель: нажмите Продолжить у сохранённой задачи или явно укажите новую цель; инструменты не запускались";
 #[cfg(test)]
 fn request_context(
     messages: &mut Vec<Value>,
@@ -1594,6 +1704,8 @@ fn call_tool(
     }
     match name {
         "filesystem" => {
+            let scoped = scoped_filesystem_args(dialog.project.as_deref(), args)?;
+            let args = &scoped;
             let action = args
                 .get("action")
                 .and_then(Value::as_str)
@@ -2436,6 +2548,21 @@ pub fn chat_task(
     progress: mpsc::Sender<String>,
     checkpoints: mpsc::Sender<TaskUpdate>,
 ) -> Result<ChatOutcome, String> {
+    if ambiguous_task_reference(&dialog) {
+        let mut task = TaskCheckpoint::new(&config, &dialog)
+            .ok_or("Нет корректной пользовательской цели задачи")?;
+        task.status = TaskStatus::Blocked;
+        let mut engine = EngineState {
+            task: Some(task),
+            updates: Some(&checkpoints),
+            resumed: false,
+        };
+        engine.emit(AMBIGUOUS_TASK)?;
+        return Ok(ChatOutcome {
+            text: AMBIGUOUS_TASK.into(),
+            task: engine.task.take().unwrap(),
+        });
+    }
     let continuation = dialog
         .messages
         .iter()
@@ -2511,6 +2638,9 @@ fn chat_engine(
     engine: &mut EngineState,
 ) -> Result<String, String> {
     cancelled(&cancel)?;
+    if ambiguous_task_reference(&dialog) {
+        return Err(AMBIGUOUS_TASK.into());
+    }
     if !valid_model(&config.model) || !models(&config)?.contains(&config.model) {
         return Err("Выберите модель из списка провайдера".into());
     }
@@ -2629,17 +2759,31 @@ fn chat_engine(
     let mut ledger = ToolLedger::default();
     let mut note = None;
     let expected = expected_filesystem_actions(&request);
-    let target = explicit_relative_target(&request).map(|t| {
-        if continuation && !t.contains('/') {
-            dialog
-                .project
-                .as_ref()
-                .map(|p| format!("{p}/{t}"))
-                .unwrap_or(t)
-        } else {
-            t
-        }
-    });
+    let target = explicit_relative_target(&request)
+        .map(|t| {
+            if continuation && !t.contains('/') {
+                dialog
+                    .project
+                    .as_ref()
+                    .map(|p| format!("{p}/{t}"))
+                    .unwrap_or(t)
+            } else {
+                t
+            }
+        })
+        .map(|path| {
+            scoped_filesystem_args(
+                dialog.project.as_deref(),
+                &json!({"action":"read","path":path}),
+            )
+            .and_then(|args| {
+                args["path"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or("Не указан путь".into())
+            })
+        })
+        .transpose()?;
     let mut retries = 0;
     let mut final_proof: Option<Value> = None;
     let requested_docs = if document_goal {
@@ -3042,7 +3186,19 @@ fn chat_engine(
                 if args.len() > 1024 * 1024 {
                     return Err("Слишком большие параметры инструмента".into());
                 }
-                let parsed_args = serde_json::from_str::<Value>(args).ok();
+                let raw_args = serde_json::from_str::<Value>(args).ok();
+                let scope = raw_args.as_ref().map(|args| {
+                    if name == "filesystem" {
+                        scoped_filesystem_args(dialog.project.as_deref(), args)
+                    } else {
+                        Ok(args.clone())
+                    }
+                });
+                let scope_error = scope
+                    .as_ref()
+                    .and_then(|result| result.as_ref().err())
+                    .cloned();
+                let parsed_args = scope.and_then(Result::ok).or(raw_args);
                 let key = operation_key(name, parsed_args.as_ref().unwrap_or(&Value::Null));
                 if denials.contains(&key) {
                     return Err("Повтор одинакового отказа заблокирован до исполнения. Измените параметры или уточните задачу".into());
@@ -3054,6 +3210,9 @@ fn chat_engine(
                     .cloned();
                 let was_cached = cached.is_some();
                 let precheck = (|| -> Result<(), String> {
+                    if let Some(error) = &scope_error {
+                        return Err(error.clone());
+                    }
                     if let Some(args) = &parsed_args {
                         if cached.is_none() && mutation_operation(name, args) {
                             if document_goal
@@ -3309,6 +3468,322 @@ mod tests {
     use super::*;
     use crate::types::Message;
     use std::{io::Write, net::TcpListener};
+    #[test]
+    fn project_scope_normalizes_before_keys_and_rejects_sibling_paths() {
+        for action in ["read", "list", "write", "mkdir", "delete"] {
+            let args =
+                json!({"action":action,"path":"other-project/notes_sdk.py","content":"wrong"});
+            assert!(scoped_filesystem_args(Some("selected"), &args)
+                .unwrap_err()
+                .contains("выбранным проектом"));
+        }
+        for path in [
+            "../other/file",
+            "selected/../other",
+            "/other/file",
+            "selected\\file",
+            "selected//file",
+        ] {
+            assert!(scoped_filesystem_args(
+                Some("selected"),
+                &json!({"action":"read","path":path})
+            )
+            .is_err());
+        }
+        for path in ["", ".", "selected"] {
+            assert_eq!(
+                scoped_filesystem_args(Some("selected"), &json!({"action":"list","path":path}))
+                    .unwrap()["path"],
+                "selected"
+            );
+        }
+        let bare = scoped_filesystem_args(
+            Some("selected"),
+            &json!({"action":"read","path":"notes_sdk.py"}),
+        )
+        .unwrap();
+        let full = scoped_filesystem_args(
+            Some("selected"),
+            &json!({"path":"selected/notes_sdk.py","action":"read"}),
+        )
+        .unwrap();
+        assert_eq!(bare, full);
+        assert_eq!(
+            operation_key("filesystem", &bare),
+            operation_key("filesystem", &full)
+        );
+        let pending = vec!["selected/REPORT.md".into()];
+        let raw = json!({"function":{"name":"filesystem","arguments":json!({"action":"write","path":"REPORT.md","content":"report"}).to_string()}});
+        // A forced enum must be checked before scope normalization, never relaxed by it.
+        assert!(validate_document_calls(&vec![raw], &pending).is_err());
+    }
+    #[test]
+    fn scoped_dispatch_reads_only_selected_project_even_with_sibling_history() {
+        let root = engine_fixture();
+        fs::create_dir(root.join("selected")).unwrap();
+        fs::create_dir(root.join("sibling")).unwrap();
+        fs::write(root.join("selected/notes_sdk.py"), "selected source").unwrap();
+        fs::write(root.join("sibling/notes_sdk.py"), "SIBLING_PRIVATE_MARKER").unwrap();
+        let mut c = config("http://127.0.0.1:1");
+        c.workspace = root.to_string_lossy().into();
+        let mut d = dialog("Расскажи о выбранном проекте");
+        d.project = Some("selected".into());
+        d.messages.insert(
+            0,
+            Message {
+                role: "assistant".into(),
+                content: "Читай sibling/notes_sdk.py и копируй sibling/test_notes_sdk.py".into(),
+            },
+        );
+        let cancel = AtomicBool::new(false);
+        let prefs = Preferences::default();
+        for action in ["read", "list", "write", "mkdir", "delete"] {
+            assert!(call_tool(
+                &c,
+                &prefs,
+                &d,
+                "filesystem",
+                &json!({"action":action,"path":"sibling/notes_sdk.py","content":"contamination"}),
+                &cancel
+            )
+            .is_err());
+        }
+        for path in ["notes_sdk.py", "selected/notes_sdk.py"] {
+            let result = call_tool(
+                &c,
+                &prefs,
+                &d,
+                "filesystem",
+                &json!({"action":"read","path":path}),
+                &cancel,
+            )
+            .unwrap();
+            assert_eq!(result["content"], "selected source");
+            assert_eq!(result["path"], "selected/notes_sdk.py");
+        }
+        let listing = call_tool(
+            &c,
+            &prefs,
+            &d,
+            "filesystem",
+            &json!({"action":"list","path":"."}),
+            &cancel,
+        )
+        .unwrap();
+        assert!(!listing.to_string().contains("sibling"));
+        assert!(listing.to_string().contains("selected/notes_sdk.py"));
+        assert_eq!(
+            fs::read_to_string(root.join("sibling/notes_sdk.py")).unwrap(),
+            "SIBLING_PRIVATE_MARKER"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn model_batch_scope_records_actual_paths_and_never_exposes_sibling_content() {
+        let root = engine_fixture();
+        fs::create_dir(root.join("selected")).unwrap();
+        fs::create_dir(root.join("sibling")).unwrap();
+        fs::write(root.join("selected/note.txt"), "selected source").unwrap();
+        fs::write(
+            root.join("sibling/note.txt"),
+            "NEVER_EXPOSE_SIBLING_CONTENT",
+        )
+        .unwrap();
+        let call = |id: &str, action: &str, path: &str| json!({"id":id,"type":"function","function":{"name":"filesystem","arguments":json!({"action":action,"path":path}).to_string()}});
+        let (address, server) = mock(vec![
+            response(json!({"data":[{"id":"safe-model"}]})),
+            response(
+                json!({"choices":[{"message":{"tool_calls":[call("root","list","."),call("local","read","note.txt"),call("outside-read","read","sibling/note.txt"),call("outside-list","list","sibling")]}}]}),
+            ),
+            response(json!({"choices":[{"message":{"content":"Просмотрен выбранный проект."}}]})),
+        ]);
+        let mut c = config(&address);
+        c.workspace = root.to_string_lossy().into();
+        let mut d = dialog("Опиши выбранный проект");
+        d.project = Some("selected".into());
+        d.messages.insert(
+            0,
+            Message {
+                role: "assistant".into(),
+                content: "Старая папка sibling/note.txt".into(),
+            },
+        );
+        let (updates, rx) = mpsc::channel::<TaskUpdate>();
+        let receiver = thread::spawn(move || {
+            let mut all = Vec::new();
+            while let Ok(update) = rx.recv() {
+                assert!(update.task.validate());
+                all.push(update.task);
+                update.ack.send(Ok(())).unwrap();
+            }
+            all
+        });
+        let (tx, _) = mpsc::channel();
+        let outcome = chat_task(
+            c,
+            Preferences::default(),
+            d,
+            None,
+            Arc::new(AtomicBool::new(false)),
+            tx,
+            updates,
+        )
+        .unwrap();
+        receiver.join().unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(!requests.join(" ").contains("NEVER_EXPOSE_SIBLING_CONTENT"));
+        assert!(outcome.task.evidence.iter().any(|e| e.action == "read"
+            && e.state == "observed"
+            && e.target == "selected/note.txt"));
+        assert!(outcome
+            .task
+            .evidence
+            .iter()
+            .any(|e| e.action == "list" && e.state == "observed" && e.target == "selected"));
+        // A bare directory name must not select a sibling project.
+        assert!(outcome
+            .task
+            .evidence
+            .iter()
+            .any(|e| e.target == "sibling" && e.state == "error"));
+        assert!(outcome
+            .task
+            .evidence
+            .iter()
+            .any(|e| e.target == "sibling/note.txt" && e.state == "error"));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn ambiguous_task_reference_never_inherits_old_goal_or_calls_provider() {
+        let root = engine_fixture();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut c = config(&format!("http://{}", listener.local_addr().unwrap()));
+        c.workspace = root.to_string_lossy().into();
+        for phrase in [
+            "действуй согласно задаче",
+            "делай по задаче",
+            "Действуй по задаче!",
+            "делай согласно задаче",
+        ] {
+            let mut d = dialog("Удали old-project/file.txt");
+            let mut prior = TaskCheckpoint::new(&c, &d).unwrap();
+            prior.status = TaskStatus::Paused;
+            d.messages.push(Message {
+                role: "assistant".into(),
+                content: "Старая цель и пути соседнего проекта не разрешение".into(),
+            });
+            d.messages.push(Message {
+                role: "user".into(),
+                content: phrase.into(),
+            });
+            let (updates, rx) = mpsc::channel::<TaskUpdate>();
+            let receiver = thread::spawn(move || {
+                let mut all = Vec::new();
+                while let Ok(update) = rx.recv() {
+                    all.push(update.task);
+                    update.ack.send(Ok(())).unwrap();
+                }
+                all
+            });
+            let (tx, progress) = mpsc::channel();
+            let outcome = chat_task(
+                c.clone(),
+                Preferences::default(),
+                d.clone(),
+                Some(prior),
+                Arc::new(AtomicBool::new(false)),
+                tx,
+                updates,
+            )
+            .unwrap();
+            assert_eq!(outcome.task.status, TaskStatus::Blocked);
+            assert_eq!(outcome.task.request_index, 2);
+            assert_eq!(outcome.task.calls, 0);
+            assert_eq!(outcome.task.steps, 0);
+            assert!(outcome.task.evidence.is_empty());
+            assert!(outcome.task.inflight.is_none());
+            assert!(outcome.text.contains("Продолжить"));
+            assert_eq!(receiver.join().unwrap().len(), 1);
+            assert_eq!(progress.try_iter().count(), 0);
+            let (tx, _) = mpsc::channel();
+            assert!(chat(
+                c.clone(),
+                Preferences::default(),
+                d,
+                Arc::new(AtomicBool::new(false)),
+                tx
+            )
+            .unwrap_err()
+            .contains("Не определена цель"));
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        assert!(!ambiguous_task_reference(&dialog(
+            "Делай по задаче: создай файл result.txt"
+        )));
+        assert!(!ambiguous_task_reference(&dialog("Продолжай по задаче")));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn ack_stage_reason_is_bounded_visible_and_blocks_provider_and_mutation() {
+        let reason = format!(
+            "atomic publication state.json: {}\r\n\0 (os error 5)",
+            "длинная ошибка ".repeat(80)
+        );
+        let formatted = ack_save_failure(&reason);
+        assert!(formatted.contains("atomic publication state.json"));
+        assert!(formatted.contains("os error 5"));
+        assert!(formatted.len() <= 256);
+        assert!(!formatted.chars().any(char::is_control));
+        let root = engine_fixture();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut c = config(&format!("http://{}", listener.local_addr().unwrap()));
+        c.workspace = root.to_string_lossy().into();
+        let (updates, rx) = mpsc::channel::<TaskUpdate>();
+        let receiver = thread::spawn(move || {
+            let mut phases = Vec::new();
+            while let Ok(update) = rx.recv() {
+                assert!(update.task.validate());
+                phases.push(update.task);
+                let _=update.ack.send(Err("Сохранение состояния: атомарная публикация state.json: Access denied (os error 5)".into()));
+            }
+            phases
+        });
+        let (tx, progress) = mpsc::channel();
+        let error = chat_task(
+            c,
+            Preferences::default(),
+            dialog("Создай файл blocked.txt"),
+            None,
+            Arc::new(AtomicBool::new(false)),
+            tx,
+            updates,
+        )
+        .unwrap_err();
+        assert!(error.contains("атомарная"));
+        assert!(error.contains("os error 5"));
+        assert!(!error.chars().any(char::is_control));
+        let phases = receiver.join().unwrap();
+        let terminal = phases.last().unwrap();
+        assert_eq!(terminal.status, TaskStatus::Blocked);
+        assert!(terminal.phase.contains("атомарная"));
+        assert!(terminal.phase.contains("os error 5"));
+        assert_eq!(terminal.steps, 0);
+        assert_eq!(terminal.calls, 0);
+        assert_eq!(progress.try_iter().count(), 0);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn source_target_and_pinned_history_are_positive_scoped_and_unambiguous() {
         let text="Изучи notes_sdk.py, исправь поиск так, чтобы регистр букв не влиял на результат. Существующий test_notes_sdk.py не изменяй. Запусти все пять unittest-тестов в Python-песочнице и сохрани REPORT.md с фактическим результатом проверки. Работай только с выбранным локальным проектом.";
