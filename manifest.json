@@ -142,8 +142,8 @@
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "110c8ef7179c1b0b9a0f78645bb132471b7fae23ced31cda45e157fc86b0f1ce",
-      "bytes": 165764
+      "sha256": "90088fbfe3e97d9c8f0e4183c457f1a8c81362ce29110aaa3edf6ae0c4cc96e5",
+      "bytes": 184500
     },
     {
       "path": "native/src/boundary.rs",
@@ -192,8 +192,8 @@
     },
     {
       "path": "native/src/workspace.rs",
-      "sha256": "c2ea7fff62085295d4ce91c233d64ee04f06a4b3dff55064d127cf54b0b93193",
-      "bytes": 26648
+      "sha256": "3f629c40645449f7c1791ee82f673139d62a8547ab1590365396c6f717d0f5d5",
+      "bytes": 32295
     },
     {
       "path": "src/.dockerignore",

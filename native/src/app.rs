@@ -34,6 +34,12 @@ fn measured(key: &str, response: egui::Response) -> egui::Response {
     let _ = key;
     response
 }
+fn named_button(response: egui::Response, label: &str) -> egui::Response {
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
+    });
+    response
+}
 // Presentation only: an imported assistant message can reproduce these strings.
 // No permissions or authenticity decisions are derived from this parsing.
 struct EvidenceView<'a> {
@@ -198,6 +204,7 @@ pub struct CandyApp {
     run_task: String,
     logs: Vec<String>,
     confirm_delete: Option<String>,
+    confirm_delete_project: Option<String>,
     show_snapshot_name: bool,
     update_rx: Option<mpsc::Receiver<Result<String, String>>>,
     last_update: std::time::Instant,
@@ -271,6 +278,7 @@ impl CandyApp {
             run_task: "check".into(),
             logs: vec![],
             confirm_delete: None,
+            confirm_delete_project: None,
             show_snapshot_name: false,
             update_rx: None,
             last_update: std::time::Instant::now(),
@@ -463,6 +471,30 @@ impl CandyApp {
         self.cancel.store(true, Ordering::Relaxed);
         self.status = "Остановка запрошена; ожидаю текущую операцию".into();
     }
+    fn live_task_visible(&self) -> bool {
+        self.rx.is_some()
+            && self
+                .checkpoint_rx
+                .as_ref()
+                .is_some_and(|(id, _)| id == &self.state.active)
+            && self.active().is_some_and(|dialog| {
+                self.state
+                    .tasks
+                    .get(&dialog.id)
+                    .is_some_and(|task| task.bound_to(&self.state.config, dialog))
+            })
+    }
+    fn header_connection_status(&self) -> Option<&str> {
+        if !Self::model_configured(&self.state.config) {
+            Some("Модель не подключена")
+        } else if ["Сервер модели недоступен", "Сервер не вернул модели"]
+            .contains(&self.status.as_str())
+        {
+            Some(&self.status)
+        } else {
+            None
+        }
+    }
     fn running_task_banner(&mut self, ui: &mut egui::Ui) {
         let running = self
             .checkpoint_rx
@@ -636,7 +668,9 @@ impl CandyApp {
             ui.add(egui::Label::new(&checkpoint.phase).wrap());
         }
         if let Some(inflight) = &checkpoint.inflight {
-            let current = if running {
+            let current = if running && self.cancel.load(Ordering::Relaxed) {
+                "Остановка запрошена; ожидаю текущую операцию".into()
+            } else if running {
                 task_action_line(inflight)
             } else {
                 format!("Результат операции неизвестен: {}. Нужна свежая проверка; автоматический повтор запрещён",inflight.target)
@@ -724,6 +758,15 @@ impl CandyApp {
     fn submit(&mut self) {
         if self.rx.is_some() {
             return;
+        }
+        if let Some(project) = self.project() {
+            match workspace::projects(&self.state.config.workspace) {
+                Ok(projects) if projects.contains(&project) => (),
+                _ => {
+                    self.notice = "Папка проекта недоступна или находится в корзине. Восстановите её в разделе «Сессии и корзина» или откройте новый чат без проекта. Текст сохранён".into();
+                    return;
+                }
+            }
         }
         if !Self::model_configured(&self.state.config) {
             self.settings = self.state.config.clone();
@@ -824,6 +867,12 @@ impl CandyApp {
             self.logs_rx = None;
             match reply {
                 Reply::Chat(id, result) => {
+                    self.status = if Self::model_configured(&self.state.config) {
+                        ""
+                    } else {
+                        "Модель не подключена"
+                    }
+                    .into();
                     // The worker has sent its last checkpoint before its terminal reply.
                     self.receive_checkpoints();
                     self.checkpoint_rx = None;
@@ -1089,9 +1138,9 @@ impl CandyApp {
             let selected = c.id == self.state.active;
             let response = measured(
                 &format!("chat-row-{}", c.id),
-                ui.add_sized(
-                    [ui.available_width(), 32.0],
+                ui.add(
                     egui::Button::new(&c.title)
+                        .min_size(egui::vec2(ui.available_width(), 32.0))
                         .frame(selected)
                         .fill(if selected {
                             Color32::from_rgb(47, 47, 47)
@@ -1128,9 +1177,40 @@ impl CandyApp {
         if self.rx.is_some() {
             return;
         }
-        let project = self.project();
+        let project = self.project().filter(|p| self.projects.contains(p));
         match state::new_dialog(&mut self.state, project) {
             Ok(_) => self.save(),
+            Err(error) => self.notice = error,
+        }
+    }
+    fn remove_project(&mut self, name: &str) {
+        if self.rx.is_some() {
+            self.notice = "Сначала остановите выполняемую задачу".into();
+            return;
+        }
+        match workspace::trash_project(&self.state.config.workspace, name) {
+            Ok(()) => {
+                self.projects =
+                    workspace::projects(&self.state.config.workspace).unwrap_or_default();
+                self.file_entries.clear();
+                self.file_content.clear();
+                self.file_path = ".".into();
+                self.notice = format!("Проект «{name}» перемещён в корзину. Чаты сохранены в недавних. Восстановление: Сессии и корзина → Корзина проектов");
+            }
+            Err(error) => self.notice = error,
+        }
+    }
+    fn recover_project(&mut self, id: &str, name: &str) {
+        if self.rx.is_some() {
+            self.notice = "Сначала остановите выполняемую задачу".into();
+            return;
+        }
+        match workspace::restore_project(&self.state.config.workspace, id, name) {
+            Ok(()) => {
+                self.projects =
+                    workspace::projects(&self.state.config.workspace).unwrap_or_default();
+                self.notice = format!("Проект «{name}» восстановлен вместе с файлами");
+            }
             Err(error) => self.notice = error,
         }
     }
@@ -1183,12 +1263,10 @@ impl CandyApp {
                         self.panel = Panel::Sessions;
                     }
                     if ui
-                        .add_enabled(
-                            self.gateway_browser,
-                            egui::Button::new(ui_theme::icon(Icon::Browser, 24.0))
-                                .frame(false)
-                                .min_size(egui::vec2(40.0, 40.0)),
-                        )
+                        .add_enabled_ui(self.gateway_browser, |ui| {
+                            ui_theme::icon_button(ui, Icon::Browser, "Браузер сайта", 24.0)
+                        })
+                        .inner
                         .on_hover_text(if self.gateway_browser {
                             "Браузер сайта"
                         } else {
@@ -1199,12 +1277,10 @@ impl CandyApp {
                         self.panel = Panel::Browser;
                     }
                     if ui
-                        .add_enabled(
-                            self.gateway_runner,
-                            egui::Button::new(ui_theme::icon(Icon::Run, 24.0))
-                                .frame(false)
-                                .min_size(egui::vec2(40.0, 40.0)),
-                        )
+                        .add_enabled_ui(self.gateway_runner, |ui| {
+                            ui_theme::icon_button(ui, Icon::Run, "Запуск кода", 24.0)
+                        })
+                        .inner
                         .on_hover_text(if self.gateway_runner {
                             "Запуск кода"
                         } else {
@@ -1215,16 +1291,19 @@ impl CandyApp {
                         self.panel = Panel::Run;
                     }
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                        if measured(
-                            "sidebar-about",
-                            ui.add_sized(
-                                [40.0, 40.0],
-                                egui::ImageButton::new(
-                                    egui::Image::new(&self.brand_texture)
-                                        .fit_to_exact_size(egui::vec2(28.0, 28.0)),
-                                )
-                                .frame(false),
+                        if named_button(
+                            measured(
+                                "sidebar-about",
+                                ui.add_sized(
+                                    [40.0, 40.0],
+                                    egui::ImageButton::new(
+                                        egui::Image::new(&self.brand_texture)
+                                            .fit_to_exact_size(egui::vec2(28.0, 28.0)),
+                                    )
+                                    .frame(false),
+                                ),
                             ),
+                            "О Candy от MintCandy",
                         )
                         .on_hover_text("Candy от MintCandy")
                         .clicked()
@@ -1351,6 +1430,30 @@ impl CandyApp {
                             if header.header_response.clicked() {
                                 self.select_project(&p);
                             }
+                            header
+                                .header_response
+                                .on_hover_text("Правой кнопкой: открыть файлы или удалить проект")
+                                .context_menu(|ui| {
+                                    if ui.button("Открыть файлы проекта").clicked()
+                                    {
+                                        self.file_path = p.clone();
+                                        self.read_files();
+                                        self.panel = Panel::Files;
+                                        ui.close_menu();
+                                    }
+                                    if measured(
+                                        "project-delete-menu",
+                                        ui.add_enabled(
+                                            self.rx.is_none(),
+                                            egui::Button::new("Удалить проект в корзину"),
+                                        ),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.confirm_delete_project = Some(p.clone());
+                                        ui.close_menu();
+                                    }
+                                });
                         }
                         ui.add_space(16.0);
                         ui.label(RichText::new("Недавние чаты").small().weak());
@@ -1378,6 +1481,7 @@ impl CandyApp {
             });
     }
     fn composer(&mut self, ctx: &egui::Context) {
+        let show_progress = self.rx.is_some() && !self.live_task_visible();
         let font = egui::TextStyle::Body.resolve(&ctx.style());
         let available_width = (ctx.available_rect().width() - 32.0).min(760.0);
         let line = ctx.fonts(|f| f.row_height(&font));
@@ -1394,7 +1498,7 @@ impl CandyApp {
             + 24.0
             + 20.0
             + if self.notice.is_empty() { 0.0 } else { 50.0 }
-            + if self.rx.is_none() { 0.0 } else { 50.0 };
+            + if show_progress { 50.0 } else { 0.0 };
         egui::TopBottomPanel::bottom("composer")
             .exact_height(height)
             .frame(
@@ -1433,7 +1537,7 @@ impl CandyApp {
                     measured("composer-notice", response.response)
                         .on_hover_text("Нажмите, чтобы прочитать полное сообщение");
                 }
-                if self.rx.is_some() {
+                if show_progress {
                     ui.horizontal(|ui| {
                         ui.set_min_height(40.0);
                         ui.spinner();
@@ -1477,12 +1581,12 @@ impl CandyApp {
                                 measured("composer-input", r);
                             });
                         ui.horizontal(|ui| {
-                            measured("composer-tools",ui.menu_button(ui_theme::icon(Icon::Plus,20.0),|ui| {
+                            named_button(measured("composer-tools",ui.menu_button(ui_theme::icon(Icon::Plus,20.0),|ui| {
                                 if ui.button("Файлы проекта").clicked(){self.file_path=self.project().unwrap_or_else(||".".into());self.read_files();self.panel=Panel::Files;ui.close_menu();}
                                 if ui.add_enabled(self.gateway_browser,egui::Button::new("Браузер сайта")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.panel=Panel::Browser;ui.close_menu();}
                                 if ui.add_enabled(self.gateway_runner,egui::Button::new("Запуск кода")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.panel=Panel::Run;ui.close_menu();}
                                 if ui.button("Сохранить сессию").clicked(){self.show_snapshot_name=true;ui.close_menu();}
-                            }).response).on_hover_text("Инструменты и сессия");
+                            }).response),"Инструменты и сессия").on_hover_text("Инструменты и сессия");
                             measured(
                                 "composer-agent",
                                 ui.menu_button(
@@ -1574,10 +1678,10 @@ impl CandyApp {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if self.rx.is_some() {
-                                        if measured(
+                                        if named_button(measured(
                                             "composer-send",
                                             ui.add_sized([40.0, 40.0], egui::Button::new(ui_theme::icon(Icon::Stop,20.0)).frame(false)),
-                                        )
+                                        ),"Остановить задачу")
                                         .on_hover_text("Запросить остановку; текущая операция может ещё завершаться")
                                         .clicked()
                                         {
@@ -1585,13 +1689,13 @@ impl CandyApp {
                                         }
                                     } else {
                                         let label = ui_theme::icon(Icon::ArrowUp,20.0);
-                                        if measured(
+                                        if named_button(measured(
                                             "composer-send",
                                             ui.add_sized(
                                                 [40.0, 40.0],
                                                 egui::Button::new(label.color(Color32::from_gray(28))).fill(Color32::from_gray(232)).stroke(egui::Stroke::NONE).corner_radius(20),
                                             ),
-                                        )
+                                        ),if Self::model_configured(&self.state.config){"Отправить сообщение"}else{"Подключить модель"})
                                         .on_hover_text(
                                             if Self::model_configured(&self.state.config) {
                                                 "Отправить"
@@ -1636,45 +1740,66 @@ impl CandyApp {
                         .project()
                         .map(|project| format!("{project} / {title}"))
                         .unwrap_or_else(|| title.clone());
-                    ui.add_sized(
-                        [(ui.available_width() - 56.0).max(80.0), 40.0],
-                        egui::Label::new(RichText::new(&context).size(14.0)).truncate(),
+                    let header_width = (ui.available_width() - 56.0).max(80.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(header_width, 40.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(&context).size(14.0))
+                                    .halign(egui::Align::Min)
+                                    .truncate(),
+                            )
+                        },
                     )
+                    .inner
                     .on_hover_text(context);
-                    measured(
-                        "header-tools",
-                        ui.menu_button(ui_theme::icon(Icon::More, 20.0), |ui| {
-                            if ui.button("Файлы проекта").clicked() {
-                                self.file_path = self.project().unwrap_or_else(|| ".".into());
-                                self.read_files();
-                                self.panel = Panel::Files;
-                                ui.close_menu();
-                            }
-                            if ui
-                                .add_enabled(
-                                    self.gateway_browser,
-                                    egui::Button::new("Браузер сайта"),
-                                )
-                                .on_disabled_hover_text("Подключите локальный шлюз в настройках")
-                                .clicked()
-                            {
-                                self.panel = Panel::Browser;
-                                ui.close_menu();
-                            }
-                            if ui
-                                .add_enabled(self.gateway_runner, egui::Button::new("Запуск кода"))
-                                .on_disabled_hover_text("Подключите локальный шлюз в настройках")
-                                .clicked()
-                            {
-                                self.panel = Panel::Run;
-                                ui.close_menu();
-                            }
-                        })
-                        .response,
+                    named_button(
+                        measured(
+                            "header-tools",
+                            ui.menu_button(ui_theme::icon(Icon::More, 20.0), |ui| {
+                                if ui.button("Файлы проекта").clicked() {
+                                    self.file_path = self.project().unwrap_or_else(|| ".".into());
+                                    self.read_files();
+                                    self.panel = Panel::Files;
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.gateway_browser,
+                                        egui::Button::new("Браузер сайта"),
+                                    )
+                                    .on_disabled_hover_text(
+                                        "Подключите локальный шлюз в настройках",
+                                    )
+                                    .clicked()
+                                {
+                                    self.panel = Panel::Browser;
+                                    ui.close_menu();
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.gateway_runner,
+                                        egui::Button::new("Запуск кода"),
+                                    )
+                                    .on_disabled_hover_text(
+                                        "Подключите локальный шлюз в настройках",
+                                    )
+                                    .clicked()
+                                {
+                                    self.panel = Panel::Run;
+                                    ui.close_menu();
+                                }
+                            })
+                            .response,
+                        ),
+                        "Инструменты чата",
                     );
                 });
                 self.running_task_banner(ui);
-                ui.add(egui::Label::new(RichText::new(&self.status).small().weak()).truncate());
+                if let Some(status) = self.header_connection_status() {
+                    ui.add(egui::Label::new(RichText::new(status).small().weak()).truncate());
+                }
                 ui.add_space(8.0);
                 let messages = self
                     .active()
@@ -1715,7 +1840,11 @@ impl CandyApp {
                                             .inner_margin(14.0)
                                             .show(ui, |ui| {
                                                 ui.set_max_width((width - 28.0).max(40.0));
-                                                ui.add(egui::Label::new(&m.content).wrap());
+                                                ui.add(
+                                                    egui::Label::new(&m.content)
+                                                        .halign(egui::Align::Min)
+                                                        .wrap(),
+                                                );
                                             });
                                         measured(&format!("message-user-{index}"), bubble.response);
                                     },
@@ -2046,6 +2175,29 @@ impl CandyApp {
                             });
                         }
                         ui.separator();
+                        ui.label("Корзина проектов");
+                        match workspace::trashed_projects(&self.state.config.workspace) {
+                            Ok(projects) => {
+                                if projects.is_empty() {
+                                    ui.weak("Нет удалённых проектов");
+                                }
+                                for (id, name) in projects {
+                                    ui.push_id(&id, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(&name);
+                                            if ui.button("Восстановить проект").clicked()
+                                            {
+                                                self.recover_project(&id, &name);
+                                            }
+                                        })
+                                    });
+                                }
+                            }
+                            Err(error) => {
+                                ui.label(error);
+                            }
+                        }
+                        ui.separator();
                         ui.label("Файл полной резервной копии JSON");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.import_path)
@@ -2087,7 +2239,7 @@ impl CandyApp {
                     });
             }
             Panel::Files => {
-                egui::Window::new("Файлы проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{if self.rx.is_some(){ui.disable();}ui.label(&self.state.config.workspace);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.file_path).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(360.0)));if ui.button("Показать").clicked(){self.read_files();}});ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.new_project).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).hint_text("Название новой папки"));if ui.button("Создать папку проекта").clicked(){let name=self.new_project.trim().to_owned();if name.is_empty()||name.contains(['/', '\\']){self.file_note="Введите одно название папки".into();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"mkdir","path":name})){Ok(_)=>{self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.select_project(&name);self.file_path=name;self.read_files();},Err(e)=>self.file_note=e}}}});egui::ScrollArea::vertical().id_salt("file-list").max_height(190.0).show(ui,|ui|{for e in self.file_entries.clone(){let name=e["name"].as_str().unwrap_or("");let kind=e["kind"].as_str().unwrap_or("");if ui.add_sized([ui.available_width(),40.0],egui::Button::new(format!("{}  {}",if kind=="directory"{"Папка"}else{"Файл"},name)).truncate()).clicked(){let p=if self.file_path=="."{name.into()}else{format!("{}/{}",self.file_path,name)};if kind=="directory"{self.file_path=p;self.read_files();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"read","path":p})){Ok(v)=>{self.file_path=p;self.file_content=v["content"].as_str().unwrap_or("").into();self.file_entries.clear();},Err(e)=>self.file_note=e}}}}});ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(12).desired_width(f32::INFINITY));ui.horizontal_wrapped(|ui|{if ui.button("Записать файл").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"write","path":self.file_path,"content":self.file_content})){Ok(_)=>self.file_note="Файл записан".into(),Err(e)=>self.file_note=e}}if ui.button("Переместить в корзину файлов").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"delete","path":self.file_path})){Ok(_)=>{self.file_note="Перемещено в корзину файлов".into();self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();},Err(e)=>self.file_note=e}}});ui.label(&self.file_note);});
+                egui::Window::new("Файлы проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{if self.rx.is_some(){ui.disable();}ui.label(&self.state.config.workspace);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.file_path).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(360.0)));if ui.button("Показать").clicked(){self.read_files();}});ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.new_project).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).hint_text("Название новой папки"));if ui.button("Создать папку проекта").clicked(){let name=self.new_project.trim().to_owned();if name.is_empty()||name.contains(['/', '\\']){self.file_note="Введите одно название папки".into();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"mkdir","path":name})){Ok(_)=>{self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.select_project(&name);self.file_path=name;self.read_files();},Err(e)=>self.file_note=e}}}});egui::ScrollArea::vertical().id_salt("file-list").max_height(190.0).show(ui,|ui|{for e in self.file_entries.clone(){let name=e["name"].as_str().unwrap_or("");let kind=e["kind"].as_str().unwrap_or("");if ui.add_sized([ui.available_width(),40.0],egui::Button::new(format!("{}  {}",if kind=="directory"{"Папка"}else{"Файл"},name)).truncate()).clicked(){let p=if self.file_path=="."{name.into()}else{format!("{}/{}",self.file_path,name)};if kind=="directory"{self.file_path=p;self.read_files();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"read","path":p})){Ok(v)=>{self.file_path=p;self.file_content=v["content"].as_str().unwrap_or("").into();self.file_entries.clear();},Err(e)=>self.file_note=e}}}}});ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(12).desired_width(f32::INFINITY));ui.horizontal_wrapped(|ui|{if ui.button("Записать файл").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"write","path":self.file_path,"content":self.file_content})){Ok(_)=>self.file_note="Файл записан".into(),Err(e)=>self.file_note=e}}if ui.button("Переместить в корзину файлов").clicked(){if self.projects.contains(&self.file_path){self.confirm_delete_project=Some(self.file_path.clone());}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"delete","path":self.file_path})){Ok(_)=>{self.file_note="Перемещено в корзину файлов".into();self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();},Err(e)=>self.file_note=e}}}});ui.label(&self.file_note);});
             }
             Panel::Browser => {
                 egui::Window::new("Изолированный браузер сайта").open(&mut open).default_width(850.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{ui.label("Собственный Chromium без профиля и входов пользовательского браузера.");ui.label(&self.gateway_status);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_url).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(480.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Открыть сайт")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.browser_ticket=None;self.browser_image=None;self.gateway("browser",json!({"action":"open","url":self.browser_url}));}});ui.horizontal_wrapped(|ui|{for(label,action)in[("Текст страницы","snapshot"),("HTML / DOM","html"),("Консоль","console"),("Сеть","network"),("Показатели","performance"),("Скриншот","screenshot")]{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new(label)).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":action}));}}});ui.collapsing("Ручное действие на странице",|ui|{ui.label("Действия могут менять данные сайта. Проверьте код или селектор перед применением.");ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_selector).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).hint_text("CSS-селектор кнопки").char_limit(500).desired_width(ui.available_width().min(360.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить клик")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_click","selector":self.browser_selector}));}});ui.add(egui::TextEdit::multiline(&mut self.browser_script).hint_text("JavaScript для текущей страницы").font(egui::TextStyle::Monospace).char_limit(8000).desired_rows(3).desired_width(f32::INFINITY));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить JavaScript")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_js","script":self.browser_script}));}if let Some(ticket)=self.browser_ticket.clone(){ui.separator();ui.label("Подготовленное действие:");ui.code(&self.browser_preview);ui.horizontal_wrapped(|ui|{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Применить это действие")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"apply","ticket":ticket}));}if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Отклонить")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"discard","ticket":ticket}));}});}});egui::ScrollArea::vertical().id_salt("browser-output").max_height(480.0).show(ui,|ui|{if let Some(image)=&self.browser_image{ui.add(egui::Image::new(image).fit_to_exact_size(egui::vec2(ui.available_width().min(750.0),ui.available_width().min(750.0)*0.624)));}ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
@@ -2149,7 +2301,7 @@ impl CandyApp {
                     if self.rx.is_some() {
                         ui.disable();
                     }
-                    ui.label("Диалог можно восстановить в разделе сессий.");
+                    ui.label("Удаляется только чат. Папка проекта и файлы останутся. Диалог можно восстановить в разделе сессий.");
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("В корзину").clicked() {
                             match state::delete_dialog(&mut self.state, &id) {
@@ -2161,6 +2313,24 @@ impl CandyApp {
                         if ui.button("Отмена").clicked() {
                             self.confirm_delete = None;
                         }
+                    });
+                });
+        }
+        if let Some(name) = self.confirm_delete_project.clone() {
+            egui::Window::new("Удалить проект в корзину?")
+                .collapsible(false)
+                .default_width(480.0_f32.min(window_width))
+                .max_width(window_width)
+                .constrain_to(viewport.shrink(16.0))
+                .show(ctx, |ui| {
+                    if self.rx.is_some() { ui.disable(); }
+                    ui.label(format!("Папка «{name}» со всеми файлами будет перемещена в корзину проектов. Чаты сохранятся отдельно. Восстановление доступно в разделе «Сессии и корзина»."));
+                    ui.horizontal_wrapped(|ui| {
+                        if measured("project-delete-confirm", ui.button("Переместить проект в корзину")).clicked() {
+                            self.remove_project(&name);
+                            self.confirm_delete_project = None;
+                        }
+                        if ui.button("Отмена").clicked() { self.confirm_delete_project = None; }
                     });
                 });
         }
@@ -2475,6 +2645,65 @@ mod checkpoint_ui_tests {
             .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("composer-send")))
             .unwrap();
         assert!(rect.max.y <= 520.0);
+    }
+    #[test]
+    fn bound_task_has_one_live_phase_and_terminal_ui_never_displays_stale_waiting() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        app.state.config.provider = "https://example.invalid/v1".into();
+        app.state.config.model = "safe-model".into();
+        let checkpoint = TaskCheckpoint::new(&app.state.config, app.active().unwrap()).unwrap();
+        app.state.tasks.insert(app.state.active.clone(), checkpoint);
+        let (_tx, rx) = mpsc::channel();
+        app.rx = Some(rx);
+        let (_tx, updates) = mpsc::channel();
+        app.checkpoint_rx = Some((app.state.active.clone(), updates));
+        app.request_stop();
+        let output = ctx.run(frame(vec![]), |ctx| {
+            app.sidebar(ctx);
+            app.composer(ctx);
+            app.central(ctx);
+        });
+        let texts = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let egui::epaint::Shape::Text(t) = &s.shape {
+                        Some(t.galley.text().to_owned())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(
+            texts(&output)
+                .matches("Остановка запрошена; ожидаю текущую операцию")
+                .count(),
+            1
+        );
+        app.rx = None;
+        app.checkpoint_rx = None;
+        app.state.tasks.get_mut(&app.state.active).unwrap().status = TaskStatus::Cancelled;
+        // Simulate the exact observed stale status field after worker completion.
+        let output = ctx.run(frame(vec![]), |ctx| {
+            app.sidebar(ctx);
+            app.composer(ctx);
+            app.central(ctx);
+        });
+        let text = texts(&output);
+        assert!(!text.contains("ожидаю текущую операцию"), "{text}");
+        assert!(text.contains("Остановлена пользователем"));
+        app.status = "Список моделей получен".into();
+        assert!(app.header_connection_status().is_none());
+        app.status = "Сервер модели недоступен".into();
+        assert_eq!(
+            app.header_connection_status(),
+            Some("Сервер модели недоступен")
+        );
     }
     #[test]
     fn live_task_card_shows_recorded_facts_pending_operation_and_model_wait() {
@@ -2802,6 +3031,56 @@ impl eframe::App for CandyApp {
 #[cfg(test)]
 mod first_run_tests {
     use super::*;
+    #[test]
+    fn project_deletion_removes_folder_and_sidebar_but_preserves_chats_and_recovers() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        app.state.config.workspace = f.0.join("projects").to_string_lossy().into();
+        workspace::ensure_root(&app.state.config.workspace).unwrap();
+        workspace::tool(
+            &app.state.config.workspace,
+            &json!({"action":"mkdir","path":"project"}),
+        )
+        .unwrap();
+        workspace::tool(
+            &app.state.config.workspace,
+            &json!({"action":"write","path":"project/keep.txt","content":"original"}),
+        )
+        .unwrap();
+        app.projects = vec!["project".into()];
+        app.select_project("project");
+        app.save();
+        let chats = serde_json::to_value(&app.state.chats).unwrap();
+        let (tx, rx) = mpsc::channel();
+        app.rx = Some(rx);
+        app.remove_project("project");
+        assert!(app.projects.contains(&"project".into()));
+        app.rx = None;
+        drop(tx);
+        app.remove_project("project");
+        assert!(!app.projects.contains(&"project".into()));
+        assert!(!f.0.join("projects/project").exists());
+        assert_eq!(serde_json::to_value(&app.state.chats).unwrap(), chats);
+        app.draft = "Продолжай по задаче".into();
+        app.submit();
+        assert!(app.rx.is_none());
+        assert_eq!(app.draft, "Продолжай по задаче");
+        assert!(app.notice.contains("в корзине"));
+        let loaded = state::load(&app.data).unwrap();
+        let mut again =
+            CandyApp::create(&egui::Context::default(), app.data.clone(), loaded, false);
+        assert!(again.projects.is_empty());
+        let (id, name) = workspace::trashed_projects(&again.state.config.workspace)
+            .unwrap()
+            .remove(0);
+        again.recover_project(&id, &name);
+        assert_eq!(again.projects, vec!["project"]);
+        assert_eq!(
+            std::fs::read(f.0.join("projects/project/keep.txt")).unwrap(),
+            b"original"
+        );
+        assert_eq!(serde_json::to_value(&again.state.chats).unwrap(), chats);
+    }
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
@@ -3093,6 +3372,124 @@ mod compact_layout_tests {
                 assert!((model.center().y - send.center().y).abs() < 1.1);
                 assert!(agent.max.x <= model.min.x + 1.0 && model.max.x <= send.min.x + 1.0);
             }
+        }
+    }
+    #[test]
+    fn message_paragraphs_chat_rows_and_context_header_are_left_aligned() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        let paragraph = "Длинная первая строка пользовательского сообщения\nКороткая строка";
+        app.state.chats = vec![
+            Dialog {
+                id: "alignment".into(),
+                title: "Заголовок чата".into(),
+                project: Some("project".into()),
+                messages: vec![Message {
+                    role: "user".into(),
+                    content: paragraph.into(),
+                }],
+            },
+            Dialog {
+                id: "inactive".into(),
+                title: "Неактивный чат".into(),
+                ..Dialog::default()
+            },
+        ];
+        app.state.active = "alignment".into();
+        let mut output = egui::FullOutput::default();
+        let mut central_left = 0.0;
+        for _ in 0..3 {
+            output = ctx.run(input(1280.0, 820.0), |ctx| {
+                app.sidebar(ctx);
+                central_left = ctx.available_rect().left();
+                app.composer(ctx);
+                app.central(ctx);
+            });
+        }
+        let shape = |text: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| {
+                    if let egui::epaint::Shape::Text(t) = &s.shape {
+                        (t.galley.text() == text).then_some(t)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap()
+        };
+        let bubble = shape(paragraph);
+        assert_eq!(bubble.galley.job.halign, egui::Align::Min);
+        assert!(bubble.galley.rows.len() >= 2);
+        assert!(
+            (bubble.galley.rows[0].rect.left() - bubble.galley.rows.last().unwrap().rect.left())
+                .abs()
+                < 1.0,
+            "paragraph text is right aligned"
+        );
+        let row = rect(&ctx, "chat-row-inactive");
+        let text = shape("Неактивный чат");
+        assert!(
+            (text.pos.x - row.left() - 8.0).abs() < 2.0,
+            "inactive text centered: {row:?}/{:?}",
+            text.pos
+        );
+        let header = shape("project / Заголовок чата");
+        assert!(
+            header.pos.x <= central_left + 22.0,
+            "context header centered: {:?}/{central_left}",
+            header.pos
+        );
+        assert!(
+            rect(&ctx, "message-user-0").right() > central_left + 700.0,
+            "bubble itself should remain on the right"
+        );
+    }
+    #[test]
+    fn icon_controls_expose_russian_accessibility_names_including_disabled_tools() {
+        for busy in [false, true] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = app(&ctx);
+            app.state.config.provider = "https://example.invalid/v1".into();
+            app.state.config.model = "safe-model".into();
+            if busy {
+                let (_tx, rx) = mpsc::channel();
+                app.rx = Some(rx);
+            }
+            let output = ctx.run(input(1280.0, 820.0), |ctx| {
+                app.sidebar(ctx);
+                app.composer(ctx);
+                app.central(ctx);
+            });
+            let update = output.platform_output.accesskit_update.unwrap();
+            let names: Vec<_> = update
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
+                .filter_map(|(_, node)| node.label())
+                .collect();
+            for name in [
+                "Браузер сайта",
+                "Запуск кода",
+                "О Candy от MintCandy",
+                "Инструменты и сессия",
+                "Инструменты чата",
+                if busy {
+                    "Остановить задачу"
+                } else {
+                    "Отправить сообщение"
+                },
+            ] {
+                assert!(names.contains(&name), "missing AX button {name}: {names:?}");
+            }
+            assert!(
+                !names
+                    .iter()
+                    .any(|name| name.chars().any(|c| ('\u{e000}'..='\u{f8ff}').contains(&c))),
+                "raw private-use glyph leaked into AX name: {names:?}"
+            );
         }
     }
     #[test]

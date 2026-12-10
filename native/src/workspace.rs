@@ -349,6 +349,80 @@ fn verify_write(path: &Path, expected: &str) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A separate, durable project recycle bin. The original name is retained on
+/// disk, so recovery does not depend on saving the chat profile successfully.
+pub fn trash_project(root: &str, name: &str) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err("Нужно название проекта без пути".into());
+    }
+    let root = scope(root)?;
+    let source = resolve(&root, name, false)?;
+    verify_directory(&source)?;
+    let bin = root.join(TRASH).join("projects");
+    check_chain(&bin)?;
+    fs::create_dir_all(&bin).map_err(failure)?;
+    check_chain(&bin)?;
+    let slot = bin.join(Uuid::new_v4().to_string());
+    fs::create_dir(&slot).map_err(failure)?;
+    let target = slot.join(name);
+    let before = fs::symlink_metadata(&source).map_err(failure)?;
+    check_chain(&source)?;
+    check_chain(&target)?;
+    fs::rename(&source, &target).map_err(failure)?;
+    verify_recovery(&source, &target, &before)
+}
+
+pub fn trashed_projects(root: &str) -> Result<Vec<(String, String)>, String> {
+    let root = scope(root)?;
+    let bin = root.join(TRASH).join("projects");
+    check_chain(&bin)?;
+    if !bin.exists() {
+        return Ok(vec![]);
+    }
+    let mut result = Vec::new();
+    for entry in fs::read_dir(&bin).map_err(failure)?.take(MAX_ENTRIES) {
+        let entry = entry.map_err(failure)?;
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if Uuid::parse_str(&id).is_err() || !entry.file_type().map_err(failure)?.is_dir() {
+            continue;
+        }
+        check_chain(&entry.path())?;
+        for project in fs::read_dir(entry.path())
+            .map_err(failure)?
+            .take(MAX_ENTRIES)
+        {
+            let project = project.map_err(failure)?;
+            let name = project.file_name().to_string_lossy().into_owned();
+            if valid_name(&name) && project.file_type().map_err(failure)?.is_dir() {
+                check_chain(&project.path())?;
+                result.push((id.clone(), name));
+            }
+        }
+    }
+    result.sort();
+    Ok(result)
+}
+
+pub fn restore_project(root: &str, id: &str, name: &str) -> Result<(), String> {
+    if Uuid::parse_str(id).is_err() || !valid_name(name) {
+        return Err("Некорректная запись корзины проектов".into());
+    }
+    let root = scope(root)?;
+    let source = root.join(TRASH).join("projects").join(id).join(name);
+    check_chain(&source)?;
+    verify_directory(&source)?;
+    let target = resolve(&root, name, false)?;
+    if target.exists() {
+        return Err("Папка с таким названием уже существует. Она не изменена".into());
+    }
+    let before = fs::symlink_metadata(&source).map_err(failure)?;
+    fs::rename(&source, &target).map_err(failure)?;
+    verify_recovery(&source, &target, &before)?;
+    // Only the now-empty UUID slot is removed; never recurse or purge data.
+    let _ = fs::remove_dir(source.parent().ok_or("Некорректная запись корзины")?);
+    Ok(())
+}
 fn verify_directory(path: &Path) -> Result<(), String> {
     check_chain(path)?;
     let m = fs::symlink_metadata(path).map_err(failure)?;
@@ -517,6 +591,60 @@ pub fn verify_final(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_trash_survives_reload_restores_nested_files_and_rejects_collision() {
+        let f = Fixture::new();
+        fs::create_dir_all(f.0.join("project/nested")).unwrap();
+        fs::write(f.0.join("project/nested/source.py"), b"original bytes").unwrap();
+        fs::create_dir(f.0.join("other")).unwrap();
+        trash_project(f.root(), "project").unwrap();
+        assert_eq!(projects(f.root()).unwrap(), vec!["other"]);
+        let entries = trashed_projects(f.root()).unwrap();
+        assert_eq!(entries.len(), 1);
+        let (id, name) = &entries[0];
+        assert_eq!(name, "project");
+        fs::create_dir(f.0.join("project")).unwrap();
+        fs::write(f.0.join("project/keep.txt"), b"existing project").unwrap();
+        assert!(restore_project(f.root(), id, name).is_err());
+        assert_eq!(
+            fs::read(f.0.join("project/keep.txt")).unwrap(),
+            b"existing project"
+        );
+        fs::remove_file(f.0.join("project/keep.txt")).unwrap();
+        fs::remove_dir(f.0.join("project")).unwrap();
+        restore_project(f.root(), id, name).unwrap();
+        assert_eq!(
+            fs::read(f.0.join("project/nested/source.py")).unwrap(),
+            b"original bytes"
+        );
+        assert!(trashed_projects(f.root()).unwrap().is_empty());
+        assert!(restore_project(f.root(), id, name).is_err());
+    }
+    #[test]
+    fn project_trash_rejects_root_traversal_and_files() {
+        let f = Fixture::new();
+        fs::write(f.0.join("file.txt"), b"keep").unwrap();
+        for bad in [".", "..", "../outside", "a/b", ".candy-trash", "file.txt"] {
+            assert!(trash_project(f.root(), bad).is_err(), "{bad}");
+        }
+        assert!(restore_project(f.root(), "../escape", "project").is_err());
+        assert!(restore_project(f.root(), &Uuid::new_v4().to_string(), "../escape").is_err());
+        assert_eq!(fs::read(f.0.join("file.txt")).unwrap(), b"keep");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn project_trash_rejects_linked_source_and_bin() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::new();
+        fs::create_dir(f.0.join("real")).unwrap();
+        fs::write(f.0.join("real/keep.txt"), b"keep").unwrap();
+        symlink(f.0.join("real"), f.0.join("alias")).unwrap();
+        assert!(trash_project(f.root(), "alias").is_err());
+        symlink(f.0.join("real"), f.0.join(TRASH)).unwrap();
+        assert!(trash_project(f.root(), "real").is_err());
+        assert!(trashed_projects(f.root()).is_err());
+        assert_eq!(fs::read(f.0.join("real/keep.txt")).unwrap(), b"keep");
+    }
     #[test]
     fn postconditions_detect_incorrect_content_and_missing_recovery() {
         let f = Fixture::new();
