@@ -373,7 +373,13 @@ pub fn trash_project(root: &str, name: &str) -> Result<(), String> {
     check_chain(&bin)?;
     let slot = bin.join(Uuid::new_v4().to_string());
     fs::create_dir(&slot).map_err(failure)?;
-    let target = slot.join(name);
+    // Keep the on-disk spelling when Windows resolves a differently-cased input.
+    let actual = fs::canonicalize(&source).map_err(failure)?;
+    let actual_name = actual
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("Некорректное название проекта")?;
+    let target = slot.join(actual_name);
     let before = fs::symlink_metadata(&source).map_err(failure)?;
     check_chain(&source)?;
     check_chain(&target)?;
@@ -612,6 +618,18 @@ pub fn verify_final(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn project_trash_preserves_actual_spelling_on_windows() {
+        let f = Fixture::new();
+        fs::create_dir(f.0.join("MixedCase")).unwrap();
+        assert!(project_available(f.root(), "MIXEDCASE").is_ok());
+        trash_project(f.root(), "MIXEDCASE").unwrap();
+        let entries = trashed_projects(f.root()).unwrap();
+        assert_eq!(entries[0].1, "MixedCase");
+        restore_project(f.root(), &entries[0].0, &entries[0].1).unwrap();
+        assert_eq!(projects(f.root()).unwrap(), vec!["MixedCase"]);
+    }
     #[test]
     fn project_lookup_is_direct_and_large_trash_never_claims_empty() {
         let f = Fixture::new();
