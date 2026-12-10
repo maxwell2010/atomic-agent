@@ -204,7 +204,7 @@ pub struct CandyApp {
     run_task: String,
     logs: Vec<String>,
     confirm_delete: Option<String>,
-    confirm_delete_project: Option<String>,
+    confirm_delete_project: Option<(String, String)>,
     show_snapshot_name: bool,
     update_rx: Option<mpsc::Receiver<Result<String, String>>>,
     last_update: std::time::Instant,
@@ -760,8 +760,8 @@ impl CandyApp {
             return;
         }
         if let Some(project) = self.project() {
-            match workspace::projects(&self.state.config.workspace) {
-                Ok(projects) if projects.contains(&project) => (),
+            match workspace::project_available(&self.state.config.workspace, &project) {
+                Ok(()) => (),
                 _ => {
                     self.notice = "Папка проекта недоступна или находится в корзине. Восстановите её в разделе «Сессии и корзина» или откройте новый чат без проекта. Текст сохранён".into();
                     return;
@@ -1177,13 +1177,19 @@ impl CandyApp {
         if self.rx.is_some() {
             return;
         }
-        let project = self.project().filter(|p| self.projects.contains(p));
+        let project = self
+            .project()
+            .filter(|p| workspace::project_available(&self.state.config.workspace, p).is_ok());
         match state::new_dialog(&mut self.state, project) {
             Ok(_) => self.save(),
             Err(error) => self.notice = error,
         }
     }
-    fn remove_project(&mut self, name: &str) {
+    fn remove_project(&mut self, expected_root: &str, name: &str) {
+        if self.state.config.workspace != expected_root {
+            self.notice = "Рабочая папка изменилась. Откройте меню удаления проекта заново".into();
+            return;
+        }
         if self.rx.is_some() {
             self.notice = "Сначала остановите выполняемую задачу".into();
             return;
@@ -1450,7 +1456,8 @@ impl CandyApp {
                                     )
                                     .clicked()
                                     {
-                                        self.confirm_delete_project = Some(p.clone());
+                                        self.confirm_delete_project =
+                                            Some((self.state.config.workspace.clone(), p.clone()));
                                         ui.close_menu();
                                     }
                                 });
@@ -2239,7 +2246,7 @@ impl CandyApp {
                     });
             }
             Panel::Files => {
-                egui::Window::new("Файлы проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{if self.rx.is_some(){ui.disable();}ui.label(&self.state.config.workspace);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.file_path).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(360.0)));if ui.button("Показать").clicked(){self.read_files();}});ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.new_project).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).hint_text("Название новой папки"));if ui.button("Создать папку проекта").clicked(){let name=self.new_project.trim().to_owned();if name.is_empty()||name.contains(['/', '\\']){self.file_note="Введите одно название папки".into();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"mkdir","path":name})){Ok(_)=>{self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.select_project(&name);self.file_path=name;self.read_files();},Err(e)=>self.file_note=e}}}});egui::ScrollArea::vertical().id_salt("file-list").max_height(190.0).show(ui,|ui|{for e in self.file_entries.clone(){let name=e["name"].as_str().unwrap_or("");let kind=e["kind"].as_str().unwrap_or("");if ui.add_sized([ui.available_width(),40.0],egui::Button::new(format!("{}  {}",if kind=="directory"{"Папка"}else{"Файл"},name)).truncate()).clicked(){let p=if self.file_path=="."{name.into()}else{format!("{}/{}",self.file_path,name)};if kind=="directory"{self.file_path=p;self.read_files();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"read","path":p})){Ok(v)=>{self.file_path=p;self.file_content=v["content"].as_str().unwrap_or("").into();self.file_entries.clear();},Err(e)=>self.file_note=e}}}}});ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(12).desired_width(f32::INFINITY));ui.horizontal_wrapped(|ui|{if ui.button("Записать файл").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"write","path":self.file_path,"content":self.file_content})){Ok(_)=>self.file_note="Файл записан".into(),Err(e)=>self.file_note=e}}if ui.button("Переместить в корзину файлов").clicked(){if self.projects.contains(&self.file_path){self.confirm_delete_project=Some(self.file_path.clone());}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"delete","path":self.file_path})){Ok(_)=>{self.file_note="Перемещено в корзину файлов".into();self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();},Err(e)=>self.file_note=e}}}});ui.label(&self.file_note);});
+                egui::Window::new("Файлы проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{if self.rx.is_some(){ui.disable();}ui.label(&self.state.config.workspace);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.file_path).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(360.0)));if ui.button("Показать").clicked(){self.read_files();}});ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.new_project).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).hint_text("Название новой папки"));if ui.button("Создать папку проекта").clicked(){let name=self.new_project.trim().to_owned();if name.is_empty()||name.contains(['/', '\\']){self.file_note="Введите одно название папки".into();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"mkdir","path":name})){Ok(_)=>{self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.select_project(&name);self.file_path=name;self.read_files();},Err(e)=>self.file_note=e}}}});egui::ScrollArea::vertical().id_salt("file-list").max_height(190.0).show(ui,|ui|{for e in self.file_entries.clone(){let name=e["name"].as_str().unwrap_or("");let kind=e["kind"].as_str().unwrap_or("");if ui.add_sized([ui.available_width(),40.0],egui::Button::new(format!("{}  {}",if kind=="directory"{"Папка"}else{"Файл"},name)).truncate()).clicked(){let p=if self.file_path=="."{name.into()}else{format!("{}/{}",self.file_path,name)};if kind=="directory"{self.file_path=p;self.read_files();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"read","path":p})){Ok(v)=>{self.file_path=p;self.file_content=v["content"].as_str().unwrap_or("").into();self.file_entries.clear();},Err(e)=>self.file_note=e}}}}});ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(12).desired_width(f32::INFINITY));ui.horizontal_wrapped(|ui|{if ui.button("Записать файл").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"write","path":self.file_path,"content":self.file_content})){Ok(_)=>self.file_note="Файл записан".into(),Err(e)=>self.file_note=e}}if ui.button("Переместить в корзину файлов").clicked(){if self.projects.contains(&self.file_path){self.confirm_delete_project=Some((self.state.config.workspace.clone(),self.file_path.clone()));}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"delete","path":self.file_path})){Ok(_)=>{self.file_note="Перемещено в корзину файлов".into();self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();},Err(e)=>self.file_note=e}}}});ui.label(&self.file_note);});
             }
             Panel::Browser => {
                 egui::Window::new("Изолированный браузер сайта").open(&mut open).default_width(850.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{ui.label("Собственный Chromium без профиля и входов пользовательского браузера.");ui.label(&self.gateway_status);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_url).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(480.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Открыть сайт")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.browser_ticket=None;self.browser_image=None;self.gateway("browser",json!({"action":"open","url":self.browser_url}));}});ui.horizontal_wrapped(|ui|{for(label,action)in[("Текст страницы","snapshot"),("HTML / DOM","html"),("Консоль","console"),("Сеть","network"),("Показатели","performance"),("Скриншот","screenshot")]{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new(label)).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":action}));}}});ui.collapsing("Ручное действие на странице",|ui|{ui.label("Действия могут менять данные сайта. Проверьте код или селектор перед применением.");ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_selector).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).hint_text("CSS-селектор кнопки").char_limit(500).desired_width(ui.available_width().min(360.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить клик")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_click","selector":self.browser_selector}));}});ui.add(egui::TextEdit::multiline(&mut self.browser_script).hint_text("JavaScript для текущей страницы").font(egui::TextStyle::Monospace).char_limit(8000).desired_rows(3).desired_width(f32::INFINITY));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить JavaScript")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_js","script":self.browser_script}));}if let Some(ticket)=self.browser_ticket.clone(){ui.separator();ui.label("Подготовленное действие:");ui.code(&self.browser_preview);ui.horizontal_wrapped(|ui|{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Применить это действие")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"apply","ticket":ticket}));}if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Отклонить")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"discard","ticket":ticket}));}});}});egui::ScrollArea::vertical().id_salt("browser-output").max_height(480.0).show(ui,|ui|{if let Some(image)=&self.browser_image{ui.add(egui::Image::new(image).fit_to_exact_size(egui::vec2(ui.available_width().min(750.0),ui.available_width().min(750.0)*0.624)));}ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
@@ -2316,7 +2323,7 @@ impl CandyApp {
                     });
                 });
         }
-        if let Some(name) = self.confirm_delete_project.clone() {
+        if let Some((root, name)) = self.confirm_delete_project.clone() {
             egui::Window::new("Удалить проект в корзину?")
                 .collapsible(false)
                 .default_width(480.0_f32.min(window_width))
@@ -2324,10 +2331,11 @@ impl CandyApp {
                 .constrain_to(viewport.shrink(16.0))
                 .show(ctx, |ui| {
                     if self.rx.is_some() { ui.disable(); }
+                    ui.label(format!("Рабочая папка: {root}"));
                     ui.label(format!("Папка «{name}» со всеми файлами будет перемещена в корзину проектов. Чаты сохранятся отдельно. Восстановление доступно в разделе «Сессии и корзина»."));
                     ui.horizontal_wrapped(|ui| {
                         if measured("project-delete-confirm", ui.button("Переместить проект в корзину")).clicked() {
-                            self.remove_project(&name);
+                            self.remove_project(&root, &name);
                             self.confirm_delete_project = None;
                         }
                         if ui.button("Отмена").clicked() { self.confirm_delete_project = None; }
@@ -3032,6 +3040,24 @@ impl eframe::App for CandyApp {
 mod first_run_tests {
     use super::*;
     #[test]
+    fn project_delete_confirmation_cannot_follow_workspace_change() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        let a = f.0.join("workspace-a").to_string_lossy().into_owned();
+        let b = f.0.join("workspace-b").to_string_lossy().into_owned();
+        for root in [&a, &b] {
+            workspace::ensure_root(root).unwrap();
+            workspace::tool(root, &json!({"action":"mkdir","path":"same-project"})).unwrap();
+        }
+        app.state.config.workspace = b.clone();
+        app.remove_project(&a, "same-project");
+        assert!(app.notice.contains("изменилась"));
+        assert!(workspace::project_available(&a, "same-project").is_ok());
+        assert!(workspace::project_available(&b, "same-project").is_ok());
+        assert!(workspace::trashed_projects(&a).unwrap().is_empty());
+        assert!(workspace::trashed_projects(&b).unwrap().is_empty());
+    }
+    #[test]
     fn project_deletion_removes_folder_and_sidebar_but_preserves_chats_and_recovers() {
         let f = Fixture::new();
         let mut app = f.app();
@@ -3053,11 +3079,11 @@ mod first_run_tests {
         let chats = serde_json::to_value(&app.state.chats).unwrap();
         let (tx, rx) = mpsc::channel();
         app.rx = Some(rx);
-        app.remove_project("project");
+        app.remove_project(&app.state.config.workspace.clone(), "project");
         assert!(app.projects.contains(&"project".into()));
         app.rx = None;
         drop(tx);
-        app.remove_project("project");
+        app.remove_project(&app.state.config.workspace.clone(), "project");
         assert!(!app.projects.contains(&"project".into()));
         assert!(!f.0.join("projects/project").exists());
         assert_eq!(serde_json::to_value(&app.state.chats).unwrap(), chats);

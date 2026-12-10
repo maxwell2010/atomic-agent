@@ -352,6 +352,14 @@ fn verify_write(path: &Path, expected: &str) -> Result<(), String> {
 
 /// A separate, durable project recycle bin. The original name is retained on
 /// disk, so recovery does not depend on saving the chat profile successfully.
+pub fn project_available(root: &str, name: &str) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err("Нужно название проекта без пути".into());
+    }
+    let root = scope(root)?;
+    verify_directory(&resolve(&root, name, false)?)
+}
+
 pub fn trash_project(root: &str, name: &str) -> Result<(), String> {
     if !valid_name(name) {
         return Err("Нужно название проекта без пути".into());
@@ -381,17 +389,30 @@ pub fn trashed_projects(root: &str) -> Result<Vec<(String, String)>, String> {
         return Ok(vec![]);
     }
     let mut result = Vec::new();
-    for entry in fs::read_dir(&bin).map_err(failure)?.take(MAX_ENTRIES) {
+    for (index, entry) in fs::read_dir(&bin)
+        .map_err(failure)?
+        .take(MAX_ENTRIES + 1)
+        .enumerate()
+    {
+        if index == MAX_ENTRIES {
+            return Err("В корзине больше 500 записей. Список неполный; файлы сохранены в .candy-trash/projects рабочей папки".into());
+        }
         let entry = entry.map_err(failure)?;
         let id = entry.file_name().to_string_lossy().into_owned();
         if Uuid::parse_str(&id).is_err() || !entry.file_type().map_err(failure)?.is_dir() {
             continue;
         }
         check_chain(&entry.path())?;
-        for project in fs::read_dir(entry.path())
+        for (index, project) in fs::read_dir(entry.path())
             .map_err(failure)?
-            .take(MAX_ENTRIES)
+            .take(MAX_ENTRIES + 1)
+            .enumerate()
         {
+            if index == MAX_ENTRIES {
+                return Err(
+                    "Слишком много папок в записи корзины; данные сохранены на диске".into(),
+                );
+            }
             let project = project.map_err(failure)?;
             let name = project.file_name().to_string_lossy().into_owned();
             if valid_name(&name) && project.file_type().map_err(failure)?.is_dir() {
@@ -591,6 +612,21 @@ pub fn verify_final(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_lookup_is_direct_and_large_trash_never_claims_empty() {
+        let f = Fixture::new();
+        for index in 0..501 {
+            fs::write(f.0.join(format!("file-{index}")), b"keep").unwrap();
+        }
+        fs::create_dir(f.0.join("project")).unwrap();
+        assert!(project_available(f.root(), "project").is_ok());
+        let bin = f.0.join(TRASH).join("projects");
+        fs::create_dir_all(&bin).unwrap();
+        for _ in 0..501 {
+            fs::create_dir(bin.join(Uuid::new_v4().to_string())).unwrap();
+        }
+        assert!(trashed_projects(f.root()).unwrap_err().contains("500"));
+    }
     #[test]
     fn project_trash_survives_reload_restores_nested_files_and_rejects_collision() {
         let f = Fixture::new();
