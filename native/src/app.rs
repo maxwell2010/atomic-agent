@@ -598,6 +598,11 @@ impl CandyApp {
                 .show(ui, |ui| {
                     self.markdown_raw(ui, &format!("{id}-evidence"), view.evidence)
                 });
+            if let Some((_, note)) = view.evidence.split_once("\n\n**Сообщение приложения:** ")
+            {
+                ui.add_space(6.0);
+                ui.label(RichText::new(note).color(color));
+            }
             ui.label(RichText::new("Ответ модели").small().weak());
             self.markdown_raw(ui, &format!("{id}-model"), view.model);
         } else {
