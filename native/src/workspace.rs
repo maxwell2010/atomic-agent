@@ -450,6 +450,170 @@ pub fn restore_project(root: &str, id: &str, name: &str) -> Result<(), String> {
     let _ = fs::remove_dir(source.parent().ok_or("Некорректная запись корзины")?);
     Ok(())
 }
+
+const PURGE_MAX_NODES: usize = 100_000;
+const PURGE_MAX_DEPTH: usize = 64;
+
+struct PurgeEntry {
+    path: PathBuf,
+    before: fs::Metadata,
+}
+
+fn purge_metadata(path: &Path, base: &Path) -> Result<fs::Metadata, String> {
+    if !path.starts_with(base) {
+        return Err("Путь очистки вне подтверждённой корзины".into());
+    }
+    check_chain(path)?;
+    let meta = fs::symlink_metadata(path).map_err(failure)?;
+    if linked(&meta) || !(meta.is_dir() || meta.is_file()) {
+        return Err(
+            "Очистка отменена: ссылки, reparse points и специальные файлы запрещены".into(),
+        );
+    }
+    if meta.is_file() {
+        regular(path)?;
+    }
+    if !fs::canonicalize(path).map_err(failure)?.starts_with(base) {
+        return Err("Путь очистки вне подтверждённой корзины".into());
+    }
+    Ok(meta)
+}
+
+fn purge_plan(
+    path: &Path,
+    base: &Path,
+    depth: usize,
+    remaining: &mut usize,
+    plan: &mut Vec<PurgeEntry>,
+) -> Result<(), String> {
+    if depth > PURGE_MAX_DEPTH || *remaining == 0 {
+        return Err(
+            "Очистка отменена до удаления: превышен предел 100000 записей или глубина 64".into(),
+        );
+    }
+    *remaining -= 1;
+    let before = purge_metadata(path, base)?;
+    if before.is_dir() {
+        for child in fs::read_dir(path).map_err(failure)? {
+            let child = child.map_err(failure)?;
+            purge_plan(&child.path(), base, depth + 1, remaining, plan)?;
+        }
+    }
+    plan.push(PurgeEntry {
+        path: path.to_owned(),
+        before,
+    });
+    Ok(())
+}
+
+fn purge_unchanged(before: &fs::Metadata, now: &fs::Metadata, contents: bool) -> bool {
+    if before.is_dir() != now.is_dir() || before.is_file() != now.is_file() || linked(now) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != now.dev() || before.ino() != now.ino() {
+            return false;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if before.creation_time() != now.creation_time()
+            || before.file_attributes() != now.file_attributes()
+        {
+            return false;
+        }
+    }
+    !contents || (before.len() == now.len() && before.modified().ok() == now.modified().ok())
+}
+
+/// Permanently remove only the explicitly confirmed project-trash snapshot.
+/// Preflight is all-or-nothing; deletion itself is not a filesystem transaction.
+pub fn purge_trashed_projects(root: &str, expected: &[(String, String)]) -> Result<usize, String> {
+    let configured_root = root.to_owned();
+    let mut confirmed = expected.to_vec();
+    confirmed.sort();
+    if confirmed
+        .iter()
+        .any(|(id, name)| Uuid::parse_str(id).is_err() || !valid_name(name))
+        || confirmed.windows(2).any(|p| p[0] == p[1])
+    {
+        return Err("Некорректный подтверждённый список корзины проектов".into());
+    }
+    if trashed_projects(root)? != confirmed {
+        return Err(
+            "Корзина проектов изменилась. Откройте подтверждение очистки заново; ничего не удалено"
+                .into(),
+        );
+    }
+    if confirmed.is_empty() {
+        return Ok(0);
+    }
+    let root = scope(root)?;
+    let bin = root.join(TRASH).join("projects");
+    verify_directory(&bin)?;
+    let mut plans = Vec::new();
+    let mut remaining = PURGE_MAX_NODES;
+    for (id, name) in &confirmed {
+        let target = bin.join(id).join(name);
+        let mut plan = Vec::new();
+        purge_plan(&target, &bin, 0, &mut remaining, &mut plan)?;
+        plans.push(plan);
+    }
+    // Detect changes during the full preflight before removing even the first file.
+    if trashed_projects(&configured_root)? != confirmed {
+        return Err("Корзина проектов изменилась во время проверки; ничего не удалено".into());
+    }
+    for entry in plans.iter().flatten() {
+        let now = purge_metadata(&entry.path, &bin)?;
+        if !purge_unchanged(&entry.before, &now, true) {
+            return Err(
+                "Содержимое корзины изменилось во время проверки; ничего не удалено".into(),
+            );
+        }
+    }
+    let mut completed = 0;
+    let deletion = (|| -> Result<(), String> {
+        for plan in &plans {
+            for entry in plan {
+                let now = purge_metadata(&entry.path, &bin)?;
+                if !purge_unchanged(&entry.before, &now, now.is_file()) {
+                    return Err("Содержимое корзины изменилось после проверки".into());
+                }
+                if now.is_dir() {
+                    fs::remove_dir(&entry.path).map_err(failure)?;
+                } else {
+                    fs::remove_file(&entry.path).map_err(failure)?;
+                }
+                match fs::symlink_metadata(&entry.path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    _ => return Err("Отсутствие удалённого пути не подтверждено".into()),
+                }
+            }
+            completed += 1;
+        }
+        // Only empty slots belonging to confirmed entries; never recurse into slots.
+        let slots: std::collections::BTreeSet<_> = confirmed.iter().map(|(id, _)| id).collect();
+        for id in slots {
+            let slot = bin.join(id);
+            check_chain(&slot)?;
+            if fs::read_dir(&slot).map_err(failure)?.next().is_none() {
+                fs::remove_dir(&slot).map_err(failure)?;
+            }
+        }
+        for (id, name) in &confirmed {
+            match fs::symlink_metadata(bin.join(id).join(name)) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                _ => return Err("Отсутствие удалённого проекта не подтверждено".into()),
+            }
+        }
+        Ok(())
+    })();
+    deletion.map_err(|error| format!("Очистка остановлена: {error}. Полностью удалено проектов: {completed}. Возможно частичное удаление; проверьте корзину перед повтором"))?;
+    Ok(completed)
+}
 fn verify_directory(path: &Path) -> Result<(), String> {
     check_chain(path)?;
     let m = fs::symlink_metadata(path).map_err(failure)?;
@@ -618,6 +782,160 @@ pub fn verify_final(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn confirmed_purge_only_removes_snapshot_project_trees_and_is_repeat_safe() {
+        let f = Fixture::new();
+        for name in ["one", "two", "live"] {
+            fs::create_dir_all(f.0.join(name).join("nested")).unwrap();
+            fs::write(f.0.join(name).join("nested/keep.txt"), name).unwrap();
+        }
+        trash_project(f.root(), "one").unwrap();
+        trash_project(f.root(), "two").unwrap();
+        fs::write(f.0.join(TRASH).join("generic-file-trash"), b"recover me").unwrap();
+        fs::write(f.0.join("backup.json"), b"backup stays").unwrap();
+        let empty_slot =
+            f.0.join(TRASH)
+                .join("projects")
+                .join(Uuid::new_v4().to_string());
+        fs::create_dir(&empty_slot).unwrap();
+        let expected = trashed_projects(f.root()).unwrap();
+        assert_eq!(expected.len(), 2);
+        let mut reversed = expected.clone();
+        reversed.reverse();
+        assert_eq!(purge_trashed_projects(f.root(), &reversed).unwrap(), 2);
+        assert!(trashed_projects(f.root()).unwrap().is_empty());
+        assert!(empty_slot.is_dir());
+        for (id, name) in &expected {
+            assert!(!f
+                .0
+                .join(TRASH)
+                .join("projects")
+                .join(id)
+                .join(name)
+                .exists());
+        }
+        assert_eq!(fs::read(f.0.join("live/nested/keep.txt")).unwrap(), b"live");
+        assert_eq!(
+            fs::read(f.0.join(TRASH).join("generic-file-trash")).unwrap(),
+            b"recover me"
+        );
+        assert_eq!(fs::read(f.0.join("backup.json")).unwrap(), b"backup stays");
+        assert!(purge_trashed_projects(f.root(), &expected).is_err());
+        assert_eq!(purge_trashed_projects(f.root(), &[]).unwrap(), 0);
+    }
+    #[test]
+    fn purge_refuses_changed_or_invalid_snapshot_before_deleting_anything() {
+        let f = Fixture::new();
+        for name in ["one", "two"] {
+            fs::create_dir(f.0.join(name)).unwrap();
+            fs::write(f.0.join(name).join("keep"), name).unwrap();
+        }
+        trash_project(f.root(), "one").unwrap();
+        let old = trashed_projects(f.root()).unwrap();
+        trash_project(f.root(), "two").unwrap();
+        assert!(purge_trashed_projects(f.root(), &old)
+            .unwrap_err()
+            .contains("изменилась"));
+        let current = trashed_projects(f.root()).unwrap();
+        let mut duplicate = current.clone();
+        duplicate.push(current[0].clone());
+        assert!(purge_trashed_projects(f.root(), &duplicate).is_err());
+        for invalid in [
+            ("../outside".to_string(), "one".to_string()),
+            (Uuid::new_v4().to_string(), "../outside".to_string()),
+        ] {
+            assert!(purge_trashed_projects(f.root(), &[invalid]).is_err());
+        }
+        for (id, name) in &current {
+            assert_eq!(
+                fs::read(
+                    f.0.join(TRASH)
+                        .join("projects")
+                        .join(id)
+                        .join(name)
+                        .join("keep")
+                )
+                .unwrap(),
+                name.as_bytes()
+            );
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn purge_preflights_every_project_and_preserves_links_and_outside_files() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::new();
+        let outside = Fixture::new();
+        fs::write(outside.0.join("private"), b"outside stays").unwrap();
+        for name in ["one", "two"] {
+            fs::create_dir(f.0.join(name)).unwrap();
+            fs::write(f.0.join(name).join("keep"), b"inside stays").unwrap();
+            trash_project(f.root(), name).unwrap();
+        }
+        let expected = trashed_projects(f.root()).unwrap();
+        let (id, name) = expected.last().unwrap();
+        let target = f.0.join(TRASH).join("projects").join(id).join(name);
+        symlink(&outside.0, target.join("external")).unwrap();
+        assert!(purge_trashed_projects(f.root(), &expected).is_err());
+        for (id, name) in &expected {
+            assert_eq!(
+                fs::read(
+                    f.0.join(TRASH)
+                        .join("projects")
+                        .join(id)
+                        .join(name)
+                        .join("keep")
+                )
+                .unwrap(),
+                b"inside stays"
+            );
+        }
+        assert!(fs::symlink_metadata(target.join("external"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read(outside.0.join("private")).unwrap(),
+            b"outside stays"
+        );
+        fs::remove_file(target.join("external")).unwrap();
+        fs::hard_link(outside.0.join("private"), target.join("linked-file")).unwrap();
+        assert!(purge_trashed_projects(f.root(), &expected).is_err());
+        assert_eq!(
+            fs::read(outside.0.join("private")).unwrap(),
+            b"outside stays"
+        );
+    }
+    #[test]
+    fn purge_depth_and_shared_node_budget_reject_before_removal() {
+        let f = Fixture::new();
+        fs::create_dir(f.0.join("deep")).unwrap();
+        fs::write(f.0.join("deep/keep"), b"keep").unwrap();
+        let mut path = f.0.join("deep");
+        for _ in 0..=PURGE_MAX_DEPTH {
+            path = path.join("d");
+            fs::create_dir(&path).unwrap();
+        }
+        trash_project(f.root(), "deep").unwrap();
+        let expected = trashed_projects(f.root()).unwrap();
+        assert!(purge_trashed_projects(f.root(), &expected)
+            .unwrap_err()
+            .contains("64"));
+        let (id, name) = &expected[0];
+        let target = f.0.join(TRASH).join("projects").join(id).join(name);
+        assert_eq!(fs::read(target.join("keep")).unwrap(), b"keep");
+        let mut budget = 1;
+        let mut plan = Vec::new();
+        assert!(purge_plan(
+            &target,
+            &f.0.join(TRASH).join("projects"),
+            0,
+            &mut budget,
+            &mut plan
+        )
+        .is_err());
+        assert!(target.is_dir());
+    }
     #[cfg(windows)]
     #[test]
     fn project_trash_preserves_actual_spelling_on_windows() {

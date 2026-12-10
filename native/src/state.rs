@@ -623,6 +623,14 @@ pub fn delete_dialog(state: &mut State, ident: &str) -> Result<(), String> {
     }
     Ok(())
 }
+pub fn clear_chat_trash(state: &mut State, expected: &[Snapshot]) -> Result<usize, String> {
+    if state.trash != expected {
+        return Err("Содержимое корзины изменилось. Откройте подтверждение очистки заново".into());
+    }
+    let count = state.trash.len();
+    state.trash.clear();
+    Ok(count)
+}
 pub fn restore(state: &mut State, snapshot: &Snapshot) -> Result<String, String> {
     dialog_ok(&snapshot.dialog)?;
     if state.chats.len() >= 100 {
@@ -662,6 +670,32 @@ pub fn save_snapshot(state: &mut State, name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clear_trash_checks_full_snapshot_and_leaves_live_data_untouched() {
+        let mut s = State::default();
+        let d = Dialog {
+            id: "fixture".into(),
+            title: "Keep".into(),
+            ..Dialog::default()
+        };
+        s.chats.push(d.clone());
+        s.active = d.id.clone();
+        let snap = Snapshot {
+            id: "snapshot".into(),
+            dialog: d.clone(),
+            ..Snapshot::default()
+        };
+        s.snapshots.push(snap.clone());
+        s.trash.push(snap);
+        let expected = s.trash.clone();
+        assert!(clear_chat_trash(&mut s, &[]).is_err());
+        assert_eq!(s.trash, expected);
+        assert_eq!(clear_chat_trash(&mut s, &expected).unwrap(), 1);
+        assert_eq!(s.chats, vec![d]);
+        assert_eq!(s.snapshots.len(), 1);
+        assert_eq!(s.active, "fixture");
+        assert!(clear_chat_trash(&mut s, &expected).is_err());
+    }
     #[cfg(windows)]
     fn hold_state_reader(path: &Path) -> fs::File {
         use std::os::windows::fs::OpenOptionsExt;

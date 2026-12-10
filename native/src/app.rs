@@ -146,6 +146,12 @@ fn request_checkpoint(
     Some(prior)
 }
 
+#[derive(Clone)]
+enum TrashClear {
+    Chats(Vec<Snapshot>),
+    Projects(String, Vec<(String, String)>),
+}
+
 enum Reply {
     Chat(String, Result<api::ChatOutcome, String>),
     Tool(Result<Value, String>),
@@ -205,6 +211,8 @@ pub struct CandyApp {
     logs: Vec<String>,
     confirm_delete: Option<String>,
     confirm_delete_project: Option<(String, String)>,
+    confirm_clear_trash: Option<TrashClear>,
+    trash_clear_word: String,
     show_snapshot_name: bool,
     update_rx: Option<mpsc::Receiver<Result<String, String>>>,
     last_update: std::time::Instant,
@@ -279,6 +287,8 @@ impl CandyApp {
             logs: vec![],
             confirm_delete: None,
             confirm_delete_project: None,
+            confirm_clear_trash: None,
+            trash_clear_word: String::new(),
             show_snapshot_name: false,
             update_rx: None,
             last_update: std::time::Instant::now(),
@@ -1131,47 +1141,113 @@ impl CandyApp {
             }
         }
     }
+    fn chat_menu(&mut self, ui: &mut egui::Ui, c: &Dialog) {
+        if measured(
+            "chat-delete-menu",
+            ui.add_enabled(
+                self.rx.is_none(),
+                egui::Button::new("Удалить чат в корзину"),
+            ),
+        )
+        .clicked()
+        {
+            self.confirm_delete = Some(c.id.clone());
+            ui.close_menu();
+        }
+    }
     fn chat_row(&mut self, ui: &mut egui::Ui, c: &Dialog) {
-        ui.scope(|ui| {
-            ui.spacing_mut().interact_size.y = 32.0;
-            ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
-            let selected = c.id == self.state.active;
-            let response = measured(
-                &format!("chat-row-{}", c.id),
-                ui.add(
-                    egui::Button::new(&c.title)
-                        .min_size(egui::vec2(ui.available_width(), 32.0))
-                        .frame(selected)
-                        .fill(if selected {
-                            Color32::from_rgb(47, 47, 47)
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .stroke(egui::Stroke::NONE)
-                        .corner_radius(7)
-                        .truncate(),
-                ),
-            )
-            .on_hover_text(&c.title);
-            if response.clicked() {
-                self.state.active = c.id.clone();
-                self.save();
-            }
-            response.context_menu(|ui| {
-                if measured(
-                    "chat-delete-menu",
-                    ui.add_enabled(
-                        self.rx.is_none(),
-                        egui::Button::new("Удалить чат в корзину"),
-                    ),
-                )
-                .clicked()
-                {
-                    self.confirm_delete = Some(c.id.clone());
-                    ui.close_menu();
-                }
-            });
+        ui.push_id(&c.id, |ui| {
+            ui.scope(|ui| {
+                ui.spacing_mut().interact_size.y = 32.0;
+                ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
+                ui.horizontal(|ui| {
+                    let selected = c.id == self.state.active;
+                    let width =
+                        (ui.available_width() - 34.0 - ui.spacing().item_spacing.x).max(20.0);
+                    let response = measured(
+                        &format!("chat-row-{}", c.id),
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width, 32.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.add(
+                                    egui::Button::new(&c.title)
+                                        .min_size(egui::vec2(width, 32.0))
+                                        .frame(selected)
+                                        .fill(if selected {
+                                            Color32::from_rgb(47, 47, 47)
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        })
+                                        .stroke(egui::Stroke::NONE)
+                                        .corner_radius(7)
+                                        .truncate(),
+                                )
+                            },
+                        )
+                        .inner,
+                    )
+                    .on_hover_text(&c.title);
+                    if response.clicked() {
+                        self.state.active = c.id.clone();
+                        self.save();
+                    }
+                    response.context_menu(|ui| self.chat_menu(ui, c));
+                    let menu = ui.menu_button(ui_theme::icon_text(Icon::More, 16.0), |ui| {
+                        self.chat_menu(ui, c)
+                    });
+                    named_button(
+                        measured(&format!("chat-more-{}", c.id), menu.response),
+                        &format!("Меню чата: {}", c.title),
+                    )
+                    .on_hover_text("Действия с чатом");
+                });
+            })
         });
+    }
+    fn delete_chat(&mut self, id: &str) {
+        if self.rx.is_some() {
+            return;
+        }
+        let mut next = self.state.clone();
+        match state::delete_dialog(&mut next, id).and_then(|()| state::save(&self.data, &next)) {
+            Ok(()) => {
+                self.state = next;
+                self.notice = "Чат перемещён в корзину".into();
+            }
+            Err(error) => self.notice = error,
+        }
+    }
+    fn clear_trash(&mut self) {
+        if self.rx.is_some() || self.trash_clear_word.trim() != "УДАЛИТЬ" {
+            return;
+        }
+        let Some(target) = self.confirm_clear_trash.clone() else {
+            return;
+        };
+        let result = match target {
+            TrashClear::Chats(expected) => {
+                let mut next = self.state.clone();
+                state::clear_chat_trash(&mut next, &expected).and_then(|count| {
+                    state::save(&self.data, &next)?;
+                    self.state = next;
+                    Ok(count)
+                })
+            }
+            TrashClear::Projects(root, expected) => {
+                if root != self.state.config.workspace {
+                    Err("Рабочая папка изменилась. Откройте очистку заново".into())
+                } else {
+                    workspace::purge_trashed_projects(&root, &expected)
+                }
+            }
+        };
+        self.notice = match result {
+            Ok(count) => format!("Удалено записей из корзины: {count}"),
+            Err(error) => error,
+        };
+        self.confirm_clear_trash = None;
+        self.trash_clear_word.clear();
     }
     fn new_chat(&mut self) {
         if self.rx.is_some() {
@@ -2188,7 +2264,20 @@ impl CandyApp {
                             });
                         }
                         ui.separator();
-                        ui.label("Корзина диалогов");
+                        ui.label(format!("Корзина диалогов · {}", self.state.trash.len()));
+                        if measured(
+                            "trash-chats-clear",
+                            ui.add_enabled(
+                                !self.state.trash.is_empty(),
+                                egui::Button::new("Очистить корзину чатов…"),
+                            ),
+                        )
+                        .clicked()
+                        {
+                            self.confirm_clear_trash =
+                                Some(TrashClear::Chats(self.state.trash.clone()));
+                            self.trash_clear_word.clear();
+                        }
                         for s in self.state.trash.clone() {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(&s.dialog.title);
@@ -2204,6 +2293,21 @@ impl CandyApp {
                         ui.label("Корзина проектов");
                         match workspace::trashed_projects(&self.state.config.workspace) {
                             Ok(projects) => {
+                                if measured(
+                                    "trash-projects-clear",
+                                    ui.add_enabled(
+                                        !projects.is_empty(),
+                                        egui::Button::new("Очистить корзину проектов…"),
+                                    ),
+                                )
+                                .clicked()
+                                {
+                                    self.confirm_clear_trash = Some(TrashClear::Projects(
+                                        self.state.config.workspace.clone(),
+                                        projects.clone(),
+                                    ));
+                                    self.trash_clear_word.clear();
+                                }
                                 if projects.is_empty() {
                                     ui.weak("Нет удалённых проектов");
                                 }
@@ -2330,10 +2434,7 @@ impl CandyApp {
                     ui.label("Удаляется только чат. Папка проекта и файлы останутся. Диалог можно восстановить в разделе сессий.");
                     ui.horizontal_wrapped(|ui| {
                         if ui.button("В корзину").clicked() {
-                            match state::delete_dialog(&mut self.state, &id) {
-                                Ok(()) => self.save(),
-                                Err(e) => self.notice = e,
-                            }
+                            self.delete_chat(&id);
                             self.confirm_delete = None;
                         }
                         if ui.button("Отмена").clicked() {
@@ -2341,6 +2442,28 @@ impl CandyApp {
                         }
                     });
                 });
+        }
+        if let Some(target) = self.confirm_clear_trash.clone() {
+            let mut visible = true;
+            egui::Window::new("Очистить корзину без возможности восстановления?")
+                .open(&mut visible).collapsible(false).default_width(520.0_f32.min(window_width)).max_width(window_width)
+                .constrain_to(viewport.shrink(16.0)).show(ctx,|ui| {
+                    if self.rx.is_some(){ui.disable();}
+                    match &target {
+                        TrashClear::Chats(items)=>{ui.label(format!("Из корзины будут удалены {} диалогов. Активные чаты, проекты, правила и снимки сессий сохранятся. Отдельные резервные копии не изменяются.",items.len()));}
+                        TrashClear::Projects(root,items)=>{ui.label(format!("Рабочая папка: {root}"));ui.label(format!("Из корзины проектов будут окончательно удалены {} папок со всеми вложенными файлами. Через приложение их восстановить будет нельзя. Действующие проекты и отдельные резервные копии не изменяются.",items.len()));}
+                    }
+                    ui.label("Для подтверждения введите УДАЛИТЬ:");
+                    ui.add(egui::TextEdit::singleline(&mut self.trash_clear_word).desired_width(f32::INFINITY).char_limit(16));
+                    ui.horizontal_wrapped(|ui| {
+                        if measured("trash-clear-confirm",ui.add_enabled(self.trash_clear_word.trim()=="УДАЛИТЬ",egui::Button::new("Удалить из корзины окончательно"))).clicked(){self.clear_trash();}
+                        if ui.button("Отмена").clicked(){self.confirm_clear_trash=None;self.trash_clear_word.clear();}
+                    });
+                });
+            if !visible {
+                self.confirm_clear_trash = None;
+                self.trash_clear_word.clear();
+            }
         }
         if let Some((root, name)) = self.confirm_delete_project.clone() {
             egui::Window::new("Удалить проект в корзину?")
@@ -3059,6 +3182,58 @@ impl eframe::App for CandyApp {
 mod first_run_tests {
     use super::*;
     #[test]
+    fn trash_clear_requires_phrase_and_snapshot_and_persists_without_other_data_loss() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        app.state.chats = vec![Dialog {
+            id: "trash-fixture".into(),
+            title: "Temporary".into(),
+            ..Dialog::default()
+        }];
+        app.state.active = "trash-fixture".into();
+        app.delete_chat("trash-fixture");
+        assert!(app.state.chats.is_empty());
+        assert_eq!(app.state.trash.len(), 1);
+        let original = app.state.trash.clone();
+        let prefs = app.state.prefs.clone();
+        app.confirm_clear_trash = Some(TrashClear::Chats(original.clone()));
+        app.trash_clear_word = "нет".into();
+        app.clear_trash();
+        assert_eq!(app.state.trash, original);
+        app.state.trash[0].dialog.title = "Changed".into();
+        app.trash_clear_word = "УДАЛИТЬ".into();
+        app.clear_trash();
+        assert_eq!(app.state.trash.len(), 1);
+        assert!(app.notice.contains("изменилось"));
+        app.confirm_clear_trash = Some(TrashClear::Chats(app.state.trash.clone()));
+        app.trash_clear_word = "УДАЛИТЬ".into();
+        app.clear_trash();
+        assert!(app.state.trash.is_empty());
+        assert!(state::load(&app.data).unwrap().trash.is_empty());
+        assert_eq!(app.state.prefs, prefs);
+        assert!(app.state.snapshots.is_empty());
+    }
+    #[test]
+    fn failed_trash_save_preserves_in_memory_recovery() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        app.state.chats.push(Dialog {
+            id: "deleted-dialog".into(),
+            title: "Temporary".into(),
+            ..Dialog::default()
+        });
+        app.delete_chat("deleted-dialog");
+        let before = app.state.trash.clone();
+        let blocker = f.0.join("not-directory");
+        std::fs::write(&blocker, b"keep").unwrap();
+        app.data = blocker;
+        app.confirm_clear_trash = Some(TrashClear::Chats(before.clone()));
+        app.trash_clear_word = "УДАЛИТЬ".into();
+        app.clear_trash();
+        assert_eq!(app.state.trash, before);
+        assert!(app.notice.contains("Сохранение"));
+    }
+    #[test]
     fn file_panel_project_delete_uses_confirmation_even_without_cached_sidebar_entry() {
         let f = Fixture::new();
         let mut app = f.app();
@@ -3671,6 +3846,73 @@ mod compact_layout_tests {
                 egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ];
+            let _ = ctx.run(raw, |ctx| {
+                app.sidebar(ctx);
+                app.composer(ctx);
+                app.central(ctx);
+            });
+        }
+        // Popup layout is positioned after its first measurement frame.
+        let _ = ctx.run(input(760.0, 520.0), |ctx| {
+            app.sidebar(ctx);
+            app.composer(ctx);
+            app.central(ctx);
+        });
+        let pos = rect(&ctx, "chat-delete-menu").center();
+        for pressed in [true, false] {
+            let mut raw = input(760.0, 520.0);
+            raw.events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ];
+            let _ = ctx.run(raw, |ctx| {
+                app.sidebar(ctx);
+                app.composer(ctx);
+                app.central(ctx);
+            });
+        }
+        assert_eq!(app.confirm_delete.as_deref(), Some("row-menu"));
+        assert_eq!(
+            app.state.chats.len(),
+            1,
+            "opening delete confirmation must not delete data"
+        );
+    }
+    #[test]
+    fn recent_chat_more_menu_opens_the_same_delete_confirmation() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        app.state.chats.push(Dialog {
+            id: "row-menu".into(),
+            title: "Локальный чат".into(),
+            ..Dialog::default()
+        });
+        let output = ctx.run(input(760.0, 520.0), |ctx| {
+            app.sidebar(ctx);
+            app.composer(ctx);
+            app.central(ctx);
+        });
+        assert!(!output
+            .shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::epaint::Shape::Text(t) if t.galley.text()=="×")));
+        let pos = rect(&ctx, "chat-more-row-menu").center();
+        for pressed in [true, false] {
+            let mut raw = input(760.0, 520.0);
+            raw.events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
                     pressed,
                     modifiers: Default::default(),
                 },

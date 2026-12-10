@@ -37,13 +37,13 @@
     },
     {
       "path": "README.md",
-      "sha256": "39602c3e7be6e681dfa2713dd0fdabb5bbb8f76f51fc81d1ec26b47864a13dbf",
-      "bytes": 16493
+      "sha256": "b9a049c7818b07ce9d870a583dc3dab688fb044eeca3562a4d9b50f1fcac23b9",
+      "bytes": 17209
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "081e32cdb610fa45cdf7a4c262cf99cd4c73f0ef2cfff3a76884821cae09307a",
-      "bytes": 13783
+      "sha256": "aaa9d699f6c701641bc19b996a50ba284ee8099dae52013c24527d6fa8f5fc96",
+      "bytes": 15000
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -57,7 +57,7 @@
     },
     {
       "path": "VERSION",
-      "sha256": "e2f7bb608ebc9e24092ffcb796ad0aa83f0015afe23635f017df52273150f00d",
+      "sha256": "520a19075780a38b440395e2c70e20d7cddd96b8c2e2c2403b265cbb74a1b333",
       "bytes": 6
     },
     {
@@ -102,12 +102,12 @@
     },
     {
       "path": "native/Cargo.lock",
-      "sha256": "40fc670172e9b902ff53f37d2edfc986e79924ae50b3a6a0bf12e8b2b63f4d37",
+      "sha256": "a0a8b22c18a8d39ca39b20e6166a7ca9409befd4b6e9edc1bed2137bbd8c8a92",
       "bytes": 120448
     },
     {
       "path": "native/Cargo.toml",
-      "sha256": "919d7d1d33ddcab8d0836191e2353e6bb178b34069b7eda3a6d106c733ed290b",
+      "sha256": "b7b46f4875541c9475ef5c4606ed12a681342a668eef98dcf58e02178c94eb09",
       "bytes": 952
     },
     {
@@ -142,8 +142,8 @@
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "7660b47f7b34fabb392ce0b197effb1d559e978f694b74d6642c471cd3071352",
-      "bytes": 187235
+      "sha256": "51fc399a01a0b44ad3491b60be871c1346d1c1ff20f28ee23fc6559ac5005173",
+      "bytes": 198587
     },
     {
       "path": "native/src/boundary.rs",
@@ -167,8 +167,8 @@
     },
     {
       "path": "native/src/state.rs",
-      "sha256": "d18a94ddb2aaf243571e19b747df5d5dd3854dac5292e5cf3e3411b6cb2136f1",
-      "bytes": 39041
+      "sha256": "8a78eabf5ac922f26b238f876118cb85d87698bf5a25ce2ad25dfdd7ac601f4d",
+      "bytes": 40340
     },
     {
       "path": "native/src/task.rs",
@@ -192,8 +192,8 @@
     },
     {
       "path": "native/src/workspace.rs",
-      "sha256": "5efbb412312854814e2ab9136df6a695bb42cf71650611ca1263aef4f0692730",
-      "bytes": 34661
+      "sha256": "569903273af74c7c7e9a5affede65594aa7eeedc2d108299a7c347b6a3841c38",
+      "bytes": 47348
     },
     {
       "path": "src/.dockerignore",
@@ -372,7 +372,7 @@
     },
     {
       "path": "src/static/index.html",
-      "sha256": "2ec3e7f9026ad827b289317ad13bd045a0b6086b5cab0d69a42dbb7b23652505",
+      "sha256": "e1647f30984dd2a8737a22948e0da2730e7dc77e8a58f3de84bf0b3f470bdcab",
       "bytes": 6119
     },
     {
