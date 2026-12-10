@@ -42,7 +42,7 @@
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "f594b344829c43e286039719d17343d8671aad37ec5fd4351736952f9d0cbf91",
+      "sha256": "69ff0b2f842677758d5298b9ef1288cad0b016ac39d32125148acfdeb5e8086c",
       "bytes": 4834
     },
     {
@@ -57,7 +57,7 @@
     },
     {
       "path": "VERSION",
-      "sha256": "a0dc8325e2fbe558e09bf7d61260ca378151b0a3f875dd8b46ecd3693e34c10b",
+      "sha256": "027a61167f091a427fa7844dcac0c5141bafbcbdcadc7e04a93578147ab956f2",
       "bytes": 6
     },
     {
@@ -87,7 +87,7 @@
     },
     {
       "path": "licenses/Rust-dependencies.txt",
-      "sha256": "353fc1875aca027dc85a6453fbae948f998d4a0b810910a55b7cd463e1abad19",
+      "sha256": "182e423b3239a492cc21081848a8f593d273418cc16014e535bf6b5373702e14",
       "bytes": 4443177
     },
     {
@@ -102,12 +102,12 @@
     },
     {
       "path": "native/Cargo.lock",
-      "sha256": "eabe4b0d64753c21a2af04bd72522f1d1a93d0d5bc152545fa9382bbde1354f4",
+      "sha256": "8cbb83a6c88b1e3e7c59102fdd7aa631f945773500718a455aae7ec26294d62b",
       "bytes": 120448
     },
     {
       "path": "native/Cargo.toml",
-      "sha256": "8364be28f5f8ecf467ef86156966029815a40326ab1f19d1912dde14725e306b",
+      "sha256": "307837b97860035113e89926aa07ab93026cf3e368e3515ae0f054a58e574676",
       "bytes": 952
     },
     {
@@ -127,7 +127,7 @@
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "d3b5914817875a996a7d34c3543bf86e967173d485b1b3806551e5ad99af0bbf",
+      "sha256": "3e5b8c423482ee829142a4d65c7029ae71877a1f8772a637bdee55ee1f7d1e1d",
       "bytes": 110655
     },
     {
@@ -347,7 +347,7 @@
     },
     {
       "path": "src/static/index.html",
-      "sha256": "eec418cc3d7e9caefa73959e46137ff18d3da3c623c50387a5260a617259edf5",
+      "sha256": "1a16ae40e422812491f2f808623472ad444a229ffa158489c2889e1a76f80f46",
       "bytes": 6119
     },
     {
@@ -487,7 +487,7 @@
     },
     {
       "path": "tools/first_run_test.py",
-      "sha256": "00db0aa4895fc24909e5c778ffab499565fd8bed05dd7ba60e76fd4e4dc143f2",
+      "sha256": "4d09a55fe23d6c4d2062b531bb51944bf9a625d95b4f25025107c628316d6440",
       "bytes": 22183
     },
     {

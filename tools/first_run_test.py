@@ -326,7 +326,7 @@ def require_hosted_windows():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--version', default='0.3.3')
+    parser.add_argument('--version', default='0.3.4')
     parser.add_argument('--report-dir', type=pathlib.Path, required=True)
     args = parser.parse_args(argv)
     require_hosted_windows()

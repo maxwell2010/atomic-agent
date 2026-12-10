@@ -706,7 +706,7 @@ impl CandyApp {
             let width = (ui.available_width() - 44.0).max(40.0);
             let response = ui
                 .add_sized(
-                    [width, 34.0],
+                    [width, 40.0],
                     egui::Button::new(&c.title)
                         .selected(c.id == self.state.active)
                         .truncate(),
@@ -753,7 +753,7 @@ impl CandyApp {
                     .add_enabled(
                         self.rx.is_none(),
                         egui::Button::new("+ Новый чат")
-                            .min_size(egui::vec2(ui.available_width(), 34.0)),
+                            .min_size(egui::vec2(ui.available_width(), 40.0)),
                     )
                     .clicked()
                 {
@@ -765,7 +765,7 @@ impl CandyApp {
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.search)
-                        .min_size(egui::vec2(0.0, 34.0))
+                        .min_size(egui::vec2(0.0, 40.0))
                         .margin(egui::Margin::symmetric(8, 8))
                         .hint_text("Поиск по чатам и проектам")
                         .desired_width(ui.available_width()),
@@ -842,7 +842,7 @@ impl CandyApp {
                 ui.horizontal(|ui| {
                     if measured(
                         "sidebar-settings",
-                        ui.add_sized([half, 34.0], egui::Button::new("Настройки")),
+                        ui.add_sized([half, 40.0], egui::Button::new("Настройки")),
                     )
                     .clicked()
                     {
@@ -851,7 +851,7 @@ impl CandyApp {
                     }
                     if measured(
                         "sidebar-sessions",
-                        ui.add_sized([half, 34.0], egui::Button::new("Сессии")),
+                        ui.add_sized([half, 40.0], egui::Button::new("Сессии")),
                     )
                     .clicked()
                     {
@@ -860,7 +860,7 @@ impl CandyApp {
                 });
                 if measured(
                     "sidebar-about",
-                    ui.add_sized([ui.available_width(), 34.0], egui::Button::new("О Candy")),
+                    ui.add_sized([ui.available_width(), 40.0], egui::Button::new("О Candy")),
                 )
                 .clicked()
                 {
@@ -897,12 +897,12 @@ impl CandyApp {
         });
         let editor_height = text_height.clamp(line * 2.0, line * 6.0) + 2.0;
         let height = editor_height
-            + 34.0
+            + 40.0
             + 10.0
             + 24.0
             + 20.0
-            + if self.notice.is_empty() { 0.0 } else { 44.0 }
-            + if self.rx.is_none() { 0.0 } else { 44.0 };
+            + if self.notice.is_empty() { 0.0 } else { 50.0 }
+            + if self.rx.is_none() { 0.0 } else { 50.0 };
         egui::TopBottomPanel::bottom("composer")
             .exact_height(height)
             .frame(
@@ -939,7 +939,7 @@ impl CandyApp {
                 }
                 if self.rx.is_some() {
                     ui.horizontal(|ui| {
-                        ui.set_min_height(34.0);
+                        ui.set_min_height(40.0);
                         ui.spinner();
                         ui.add(
                             egui::Label::new(
@@ -1073,7 +1073,7 @@ impl CandyApp {
                                     if self.rx.is_some() {
                                         if measured(
                                             "composer-send",
-                                            ui.add_sized([40.0, 34.0], egui::Button::new("■")),
+                                            ui.add_sized([40.0, 40.0], egui::Button::new("■")),
                                         )
                                         .on_hover_text("Остановить после шага")
                                         .clicked()
@@ -1089,8 +1089,8 @@ impl CandyApp {
                                         if measured(
                                             "composer-send",
                                             ui.add_sized(
-                                                [40.0, 34.0],
-                                                egui::Button::new(RichText::new(label).size(16.0)),
+                                                [40.0, 40.0],
+                                                egui::Button::new(RichText::new(label).size(14.0)),
                                             ),
                                         )
                                         .on_hover_text(
@@ -1128,7 +1128,7 @@ impl CandyApp {
                         .map(|d| d.title.clone())
                         .unwrap_or_else(|| "Новый чат".into());
                     ui.add_sized(
-                        [(ui.available_width() - 160.0).max(80.0), 34.0],
+                        [(ui.available_width() - 160.0).max(80.0), 40.0],
                         egui::Label::new(RichText::new(&title).strong()).truncate(),
                     )
                     .on_hover_text(title);
@@ -1218,14 +1218,14 @@ impl CandyApp {
                     ui.label("Без модели доступны ручные операции с файлами, чаты, правила и сохранённые сессии.");
                     if self.welcome_connect{
                         ui.separator();ui.label("Адрес готового сервера (например, HTTPS URL провайдера с /v1)");
-                        ui.add(egui::TextEdit::singleline(&mut self.settings.provider).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).char_limit(4096).desired_width(f32::INFINITY));
+                        ui.add(egui::TextEdit::singleline(&mut self.settings.provider).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).char_limit(4096).desired_width(f32::INFINITY));
                         ui.label("Файл API-ключа, если сервер требует авторизацию. Укажите путь к защищённому файлу; сам ключ сюда не вводите.");
-                        ui.add(egui::TextEdit::singleline(&mut self.settings.api_key_file).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).char_limit(4096).desired_width(f32::INFINITY));
+                        ui.add(egui::TextEdit::singleline(&mut self.settings.api_key_file).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).char_limit(4096).desired_width(f32::INFINITY));
                         if ui.button("Проверить сервер и получить модели").clicked(){self.refresh_models();}
                         if self.catalog_rx.is_some(){ui.spinner();ui.label("Проверка до 8 секунд. Настройки остаются доступны.");}
                         ui.label(&self.status);
                         egui::ComboBox::from_id_salt("welcome-model").selected_text(if self.settings.model.is_empty(){"Выберите модель"}else{&self.settings.model}).show_ui(ui,|ui|{for model in if self.catalog_matches(&self.settings){self.models.clone()}else{vec![]} {ui.selectable_value(&mut self.settings.model,model.clone(),model);}});
-                        ui.label("Корневая папка проектов");ui.add(egui::TextEdit::singleline(&mut self.settings.workspace).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).char_limit(2048).desired_width(f32::INFINITY));
+                        ui.label("Корневая папка проектов");ui.add(egui::TextEdit::singleline(&mut self.settings.workspace).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).char_limit(2048).desired_width(f32::INFINITY));
                         if ui.add_enabled(Self::model_configured(&self.settings)&&self.catalog_matches(&self.settings)&&self.models.contains(&self.settings.model),egui::Button::new("Сохранить и продолжить")).clicked(){
                             match crate::boundary::validate(&self.settings.workspace,&self.data){Ok(())=>{let mut config=self.settings.clone();config.setup_complete=true;if self.persist_config(config){self.panel=Panel::None;self.notice="Сервер модели подключён. Необязательные инструменты настраиваются отдельно".into();self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.refresh_gateway();}},Err(e)=>self.notice=e}
                         }
@@ -1259,7 +1259,7 @@ impl CandyApp {
                                     "settings-provider",
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.settings.provider)
-                                            .min_size(egui::vec2(0.0, 34.0))
+                                            .min_size(egui::vec2(0.0, 40.0))
                                             .margin(egui::Margin::symmetric(8, 8))
                                             .desired_width(ui.available_width()),
                                     ),
@@ -1267,7 +1267,7 @@ impl CandyApp {
                                 ui.label("Модель");
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.settings.model)
-                                        .min_size(egui::vec2(0.0, 34.0))
+                                        .min_size(egui::vec2(0.0, 40.0))
                                         .margin(egui::Margin::symmetric(8, 8))
                                         .desired_width(ui.available_width()),
                                 );
@@ -1291,7 +1291,7 @@ impl CandyApp {
                                 ui.label("Корневая папка проектов");
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.settings.workspace)
-                                        .min_size(egui::vec2(0.0, 34.0))
+                                        .min_size(egui::vec2(0.0, 40.0))
                                         .margin(egui::Margin::symmetric(8, 8))
                                         .desired_width(ui.available_width()),
                                 );
@@ -1300,7 +1300,7 @@ impl CandyApp {
                         );
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.settings.gateway)
-                                        .min_size(egui::vec2(0.0, 34.0))
+                                        .min_size(egui::vec2(0.0, 40.0))
                                         .margin(egui::Margin::symmetric(8, 8))
                                         .desired_width(ui.available_width()),
                                 );
@@ -1319,7 +1319,7 @@ impl CandyApp {
                         );
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.settings.api_key_file)
-                                        .min_size(egui::vec2(0.0, 34.0))
+                                        .min_size(egui::vec2(0.0, 40.0))
                                         .margin(egui::Margin::symmetric(8, 8))
                                         .desired_width(ui.available_width()),
                                 );
@@ -1374,7 +1374,7 @@ impl CandyApp {
                             if measured(
                                 "settings-save",
                                 ui.add_sized(
-                                    [190.0, 34.0],
+                                    [190.0, 40.0],
                                     egui::Button::new("Сохранить настройки"),
                                 ),
                             )
@@ -1402,7 +1402,7 @@ impl CandyApp {
                             if measured(
                                 "settings-refresh",
                                 ui.add_sized(
-                                    [220.0, 34.0],
+                                    [220.0, 40.0],
                                     egui::Button::new("Обновить список моделей"),
                                 ),
                             )
@@ -1435,7 +1435,7 @@ impl CandyApp {
                         ui.horizontal_wrapped(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.profile_name)
-                                    .min_size(egui::vec2(0.0, 34.0))
+                                    .min_size(egui::vec2(0.0, 40.0))
                                     .margin(egui::Margin::symmetric(8, 8))
                                     .char_limit(80),
                             );
@@ -1516,7 +1516,7 @@ impl CandyApp {
                         ui.label("Файл полной резервной копии JSON");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.import_path)
-                                .min_size(egui::vec2(0.0, 34.0))
+                                .min_size(egui::vec2(0.0, 40.0))
                                 .margin(egui::Margin::symmetric(8, 8))
                                 .desired_width(f32::INFINITY),
                         );
@@ -1554,13 +1554,13 @@ impl CandyApp {
                     });
             }
             Panel::Files => {
-                egui::Window::new("Файлы проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{if self.rx.is_some(){ui.disable();}ui.label(&self.state.config.workspace);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.file_path).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(360.0)));if ui.button("Показать").clicked(){self.read_files();}});ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.new_project).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).hint_text("Название новой папки"));if ui.button("Создать папку проекта").clicked(){let name=self.new_project.trim().to_owned();if name.is_empty()||name.contains(['/', '\\']){self.file_note="Введите одно название папки".into();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"mkdir","path":name})){Ok(_)=>{self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.select_project(&name);self.file_path=name;self.read_files();},Err(e)=>self.file_note=e}}}});egui::ScrollArea::vertical().id_salt("file-list").max_height(190.0).show(ui,|ui|{for e in self.file_entries.clone(){let name=e["name"].as_str().unwrap_or("");let kind=e["kind"].as_str().unwrap_or("");if ui.add_sized([ui.available_width(),34.0],egui::Button::new(format!("{}  {}",if kind=="directory"{"Папка"}else{"Файл"},name)).truncate()).clicked(){let p=if self.file_path=="."{name.into()}else{format!("{}/{}",self.file_path,name)};if kind=="directory"{self.file_path=p;self.read_files();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"read","path":p})){Ok(v)=>{self.file_path=p;self.file_content=v["content"].as_str().unwrap_or("").into();self.file_entries.clear();},Err(e)=>self.file_note=e}}}}});ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(12).desired_width(f32::INFINITY));ui.horizontal_wrapped(|ui|{if ui.button("Записать файл").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"write","path":self.file_path,"content":self.file_content})){Ok(_)=>self.file_note="Файл записан".into(),Err(e)=>self.file_note=e}}if ui.button("Переместить в корзину файлов").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"delete","path":self.file_path})){Ok(_)=>{self.file_note="Перемещено в корзину файлов".into();self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();},Err(e)=>self.file_note=e}}});ui.label(&self.file_note);});
+                egui::Window::new("Файлы проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{if self.rx.is_some(){ui.disable();}ui.label(&self.state.config.workspace);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.file_path).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(360.0)));if ui.button("Показать").clicked(){self.read_files();}});ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.new_project).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).hint_text("Название новой папки"));if ui.button("Создать папку проекта").clicked(){let name=self.new_project.trim().to_owned();if name.is_empty()||name.contains(['/', '\\']){self.file_note="Введите одно название папки".into();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"mkdir","path":name})){Ok(_)=>{self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.select_project(&name);self.file_path=name;self.read_files();},Err(e)=>self.file_note=e}}}});egui::ScrollArea::vertical().id_salt("file-list").max_height(190.0).show(ui,|ui|{for e in self.file_entries.clone(){let name=e["name"].as_str().unwrap_or("");let kind=e["kind"].as_str().unwrap_or("");if ui.add_sized([ui.available_width(),40.0],egui::Button::new(format!("{}  {}",if kind=="directory"{"Папка"}else{"Файл"},name)).truncate()).clicked(){let p=if self.file_path=="."{name.into()}else{format!("{}/{}",self.file_path,name)};if kind=="directory"{self.file_path=p;self.read_files();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"read","path":p})){Ok(v)=>{self.file_path=p;self.file_content=v["content"].as_str().unwrap_or("").into();self.file_entries.clear();},Err(e)=>self.file_note=e}}}}});ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(12).desired_width(f32::INFINITY));ui.horizontal_wrapped(|ui|{if ui.button("Записать файл").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"write","path":self.file_path,"content":self.file_content})){Ok(_)=>self.file_note="Файл записан".into(),Err(e)=>self.file_note=e}}if ui.button("Переместить в корзину файлов").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"delete","path":self.file_path})){Ok(_)=>{self.file_note="Перемещено в корзину файлов".into();self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();},Err(e)=>self.file_note=e}}});ui.label(&self.file_note);});
             }
             Panel::Browser => {
-                egui::Window::new("Изолированный браузер сайта").open(&mut open).default_width(850.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{ui.label("Собственный Chromium без профиля и входов пользовательского браузера.");ui.label(&self.gateway_status);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_url).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(480.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Открыть сайт")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.browser_ticket=None;self.browser_image=None;self.gateway("browser",json!({"action":"open","url":self.browser_url}));}});ui.horizontal_wrapped(|ui|{for(label,action)in[("Текст страницы","snapshot"),("HTML / DOM","html"),("Консоль","console"),("Сеть","network"),("Показатели","performance"),("Скриншот","screenshot")]{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new(label)).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":action}));}}});ui.collapsing("Ручное действие на странице",|ui|{ui.label("Действия могут менять данные сайта. Проверьте код или селектор перед применением.");ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_selector).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).hint_text("CSS-селектор кнопки").char_limit(500).desired_width(ui.available_width().min(360.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить клик")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_click","selector":self.browser_selector}));}});ui.add(egui::TextEdit::multiline(&mut self.browser_script).hint_text("JavaScript для текущей страницы").font(egui::TextStyle::Monospace).char_limit(8000).desired_rows(3).desired_width(f32::INFINITY));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить JavaScript")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_js","script":self.browser_script}));}if let Some(ticket)=self.browser_ticket.clone(){ui.separator();ui.label("Подготовленное действие:");ui.code(&self.browser_preview);ui.horizontal_wrapped(|ui|{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Применить это действие")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"apply","ticket":ticket}));}if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Отклонить")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"discard","ticket":ticket}));}});}});egui::ScrollArea::vertical().id_salt("browser-output").max_height(480.0).show(ui,|ui|{if let Some(image)=&self.browser_image{ui.add(egui::Image::new(image).fit_to_exact_size(egui::vec2(ui.available_width().min(750.0),ui.available_width().min(750.0)*0.624)));}ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
+                egui::Window::new("Изолированный браузер сайта").open(&mut open).default_width(850.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{ui.label("Собственный Chromium без профиля и входов пользовательского браузера.");ui.label(&self.gateway_status);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_url).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(480.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Открыть сайт")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.browser_ticket=None;self.browser_image=None;self.gateway("browser",json!({"action":"open","url":self.browser_url}));}});ui.horizontal_wrapped(|ui|{for(label,action)in[("Текст страницы","snapshot"),("HTML / DOM","html"),("Консоль","console"),("Сеть","network"),("Показатели","performance"),("Скриншот","screenshot")]{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new(label)).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":action}));}}});ui.collapsing("Ручное действие на странице",|ui|{ui.label("Действия могут менять данные сайта. Проверьте код или селектор перед применением.");ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_selector).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).hint_text("CSS-селектор кнопки").char_limit(500).desired_width(ui.available_width().min(360.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить клик")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_click","selector":self.browser_selector}));}});ui.add(egui::TextEdit::multiline(&mut self.browser_script).hint_text("JavaScript для текущей страницы").font(egui::TextStyle::Monospace).char_limit(8000).desired_rows(3).desired_width(f32::INFINITY));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить JavaScript")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_js","script":self.browser_script}));}if let Some(ticket)=self.browser_ticket.clone(){ui.separator();ui.label("Подготовленное действие:");ui.code(&self.browser_preview);ui.horizontal_wrapped(|ui|{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Применить это действие")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"apply","ticket":ticket}));}if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Отклонить")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"discard","ticket":ticket}));}});}});egui::ScrollArea::vertical().id_salt("browser-output").max_height(480.0).show(ui,|ui|{if let Some(image)=&self.browser_image{ui.add(egui::Image::new(image).fit_to_exact_size(egui::vec2(ui.available_width().min(750.0),ui.available_width().min(750.0)*0.624)));}ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
             }
             Panel::Run => {
-                egui::Window::new("Запуск и проверка проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{ui.label(format!("Проект: {}",self.project().unwrap_or_else(||"сначала выберите проект".into())));ui.label("Код исполняется в изолированной копии через локальный шлюз инструментов.");ui.label(&self.gateway_status);ui.horizontal_wrapped(|ui|{egui::ComboBox::from_id_salt("runtime").selected_text(&self.run_runtime).show_ui(ui,|ui|{for x in["python","node","typescript","go","rust"]{ui.selectable_value(&mut self.run_runtime,x.into(),x);}});egui::ComboBox::from_id_salt("run-task").selected_text(&self.run_task).show_ui(ui,|ui|{for x in["check","test","script"]{ui.selectable_value(&mut self.run_task,x.into(),x);}});ui.add(egui::TextEdit::singleline(&mut self.run_entry).min_size(egui::vec2(0.0,34.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width()));});if ui.add_enabled(self.rx.is_none()&&self.gateway_runner&&self.project().is_some(),egui::Button::new("Запустить проверку")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("run",json!({"runtime":self.run_runtime,"task":self.run_task,"project":self.project(),"entry":self.run_entry,"args":[]}));}egui::ScrollArea::vertical().max_height(400.0).show(ui,|ui|{ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
+                egui::Window::new("Запуск и проверка проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{ui.label(format!("Проект: {}",self.project().unwrap_or_else(||"сначала выберите проект".into())));ui.label("Код исполняется в изолированной копии через локальный шлюз инструментов.");ui.label(&self.gateway_status);ui.horizontal_wrapped(|ui|{egui::ComboBox::from_id_salt("runtime").selected_text(&self.run_runtime).show_ui(ui,|ui|{for x in["python","node","typescript","go","rust"]{ui.selectable_value(&mut self.run_runtime,x.into(),x);}});egui::ComboBox::from_id_salt("run-task").selected_text(&self.run_task).show_ui(ui,|ui|{for x in["check","test","script"]{ui.selectable_value(&mut self.run_task,x.into(),x);}});ui.add(egui::TextEdit::singleline(&mut self.run_entry).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width()));});if ui.add_enabled(self.rx.is_none()&&self.gateway_runner&&self.project().is_some(),egui::Button::new("Запустить проверку")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("run",json!({"runtime":self.run_runtime,"task":self.run_task,"project":self.project(),"entry":self.run_entry,"args":[]}));}egui::ScrollArea::vertical().max_height(400.0).show(ui,|ui|{ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
             }
             Panel::About => {
                 egui::Window::new("Candy от MintCandy").open(&mut open).default_width(500.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).show(ctx,|ui|{ui.heading("Candy");ui.label(format!("Нативное приложение на Rust · v{}",env!("CARGO_PKG_VERSION")));ui.label("Интерфейс работает в своём окне, без HTML, WebView и профиля пользовательского браузера.");ui.label("Экосистема MintCandy");ui.horizontal_wrapped(|ui|{for domain in["https://mintcandy.pro","https://mintcandy.ru"]{if ui.button(domain).clicked(){self.browser_url=domain.into();self.panel=Panel::Browser;}}});ui.label("Модель, папка проектов и шлюз инструментов меняются в настройках. Чаты, правила и сессии сохраняются отдельно от файлов приложения.");});
@@ -1585,7 +1585,7 @@ impl CandyApp {
                     }
                     ui.add(
                         egui::TextEdit::singleline(&mut self.session_name)
-                            .min_size(egui::vec2(0.0, 34.0))
+                            .min_size(egui::vec2(0.0, 40.0))
                             .margin(egui::Margin::symmetric(8, 8))
                             .char_limit(100)
                             .desired_width(f32::INFINITY),
@@ -1640,7 +1640,7 @@ fn configure_theme(ctx: &egui::Context) {
     style.visuals = egui::Visuals::dark();
     style.spacing.item_spacing = egui::vec2(10.0, 10.0);
     style.spacing.button_padding = egui::vec2(12.0, 7.0);
-    style.spacing.interact_size.y = 34.0;
+    style.spacing.interact_size.y = 40.0;
     style.spacing.text_edit_width = 260.0;
     style.visuals.panel_fill = Color32::from_rgb(25, 26, 27);
     style.visuals.window_fill = Color32::from_rgb(31, 33, 35);
@@ -1975,7 +1975,7 @@ mod compact_layout_tests {
                 for key in controls {
                     let r = rect(&ctx, key);
                     let hit = rect(&ctx, &format!("{key}/interact"));
-                    assert!(r.height() >= 33.9, "short {key}: {r:?}");
+                    assert!(r.height() >= 39.9, "short {key}: {r:?}");
                     assert!(
                         r.min.x >= 0.0
                             && r.max.x <= width + 1.0
@@ -2019,7 +2019,7 @@ mod compact_layout_tests {
                 for key in ["settings-save", "settings-refresh", "settings-provider"] {
                     let r = rect(&ctx, key);
                     let hit = rect(&ctx, &format!("{key}/interact"));
-                    assert!(r.height() >= 33.9, "short {key}: {r:?}");
+                    assert!(r.height() >= 39.9, "short {key}: {r:?}");
                     assert!(
                         r.max.x <= width - 1.0
                             && r.max.y <= height - 1.0
