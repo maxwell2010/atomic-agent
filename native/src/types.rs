@@ -64,7 +64,7 @@ impl Default for Config {
             gateway: String::new(),
             model: String::new(),
             workspace: String::new(),
-            max_tokens: 1024,
+            max_tokens: 2048,
             temperature: 0.7,
             auto_updates: true,
             api_key_file: String::new(),

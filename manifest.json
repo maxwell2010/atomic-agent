@@ -122,8 +122,8 @@
     },
     {
       "path": "native/src/api.rs",
-      "sha256": "e1c28058326705f304554f3e494e356e84970f571c7f1bf9954e81b753b2b0dc",
-      "bytes": 159078
+      "sha256": "85688d7d72ab63c3d03b94f418a0b4f8a46a0476dd254afc2cde728b24e2f178",
+      "bytes": 165459
     },
     {
       "path": "native/src/app.rs",
@@ -162,7 +162,7 @@
     },
     {
       "path": "native/src/types.rs",
-      "sha256": "6898749538e3790c28d1aeb7d28f09ac5e7355d77e1e5520a511f20a37cb36a2",
+      "sha256": "77d7b60811a4346b2f3ab703e084ead157ce1f74d1ca0f498f5f145248928464",
       "bytes": 3025
     },
     {
