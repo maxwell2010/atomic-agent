@@ -42,8 +42,8 @@
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "30094f831153c929f84f95b349620268554885ed128acee60caae12bc11883a4",
-      "bytes": 9565
+      "sha256": "da298a30d1616b38c176b3accbdb8715e78f03a67d70ab51b107c3af1c4b7c1c",
+      "bytes": 10215
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -122,8 +122,8 @@
     },
     {
       "path": "native/src/api.rs",
-      "sha256": "c3aca999018289e7776daf4f8afba3e66d37bdd56fe490fb13b4e32b61d4d62c",
-      "bytes": 190234
+      "sha256": "8a1cc35b2edb5163594d51bd9ec2988798b3329ed117de25e1cb83aec293a386",
+      "bytes": 201545
     },
     {
       "path": "native/src/app.rs",

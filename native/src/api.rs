@@ -80,6 +80,21 @@ fn mutation_operation(name: &str, args: &Value) -> bool {
         || name == "filesystem"
             && matches!(args["action"].as_str(), Some("write" | "mkdir" | "delete"))
 }
+fn clean_run_result(result: &Value) -> bool {
+    result["done"] == true
+        && result["exit_code"] == 0
+        && result.get("error").is_none()
+        && ["timed_out", "output_limited", "cancelled"]
+            .iter()
+            .all(|key| {
+                result
+                    .get(*key)
+                    .is_none_or(|value| value == false || value.is_null())
+            })
+        && result
+            .get("cleanup_error")
+            .is_none_or(|value| value.is_null() || value.as_str() == Some(""))
+}
 fn task_evidence(name: &str, args: &Value, result: Option<&Value>) -> TaskEvidence {
     let raw = args["path"].as_str().unwrap_or("");
     let target = if !raw.starts_with('/')
@@ -120,7 +135,7 @@ fn task_evidence(name: &str, args: &Value, result: Option<&Value>) -> TaskEviden
             target,
             state: if result.is_none() {
                 "pending"
-            } else if done && code == Some(0) {
+            } else if result.is_some_and(clean_run_result) {
                 "verified"
             } else {
                 "error"
@@ -849,6 +864,46 @@ fn verify_document_proofs(
         }
     }
     Ok(())
+}
+fn artifact_contract_ready(
+    pure_document: bool,
+    targets: &[String],
+    proofs: &std::collections::HashMap<String, String>,
+    need_run: bool,
+    run_verified: bool,
+    expected: &[&str],
+    target: Option<&str>,
+    ledger: &ToolLedger,
+    engine: &EngineState,
+) -> bool {
+    pure_document
+        && !targets.is_empty()
+        && targets.iter().all(|p| proofs.contains_key(p))
+        && (!need_run || run_verified)
+        && engine.task.as_ref().is_none_or(|t| t.inflight.is_none())
+        && expected.iter().all(|action| {
+            *action == "write"
+                || ledger.verified_targets.iter().any(|(a, p)| {
+                    a == action
+                        && if ["mkdir", "list"].contains(action) {
+                            true
+                        } else {
+                            target.is_none_or(|target| {
+                                if cfg!(windows) {
+                                    p.eq_ignore_ascii_case(target)
+                                } else {
+                                    p == target
+                                }
+                            })
+                        }
+                })
+        })
+}
+fn verified_artifact_summary(
+    targets: &[String],
+    proofs: &std::collections::HashMap<String, String>,
+) -> String {
+    format!("**Проверенные файлы Candy**\n\n{}\n\nФайловые результаты подтверждены свежим чтением. Проверьте содержимое и остальные требования задачи; это не автоматическое подтверждение всего проекта.",targets.iter().map(|p|format!("- {} · SHA256 {}",evidence_text(p,1024),proofs.get(p).map(String::as_str).unwrap_or("unknown"))).collect::<Vec<_>>().join("\n"))
 }
 fn unowned_document_conflict(
     config: &Config,
@@ -2450,6 +2505,7 @@ fn chat_engine(
     let mut force_run = false;
     let need_run = requested_run(&request);
     let mut run_verified = false;
+    let mut artifact_summary: Option<String> = None;
     let context_base = messages.len();
     if continuation && document_goal && !engine.resumed && requested_docs.is_empty() {
         cancelled(&cancel)?;
@@ -2491,6 +2547,27 @@ fn chat_engine(
     let outcome = (|| -> Result<(), String> {
         for step in 0..MAX_STEPS {
             cancelled(&cancel)?;
+            if artifact_contract_ready(
+                !code_changes
+                    && !need_run
+                    && !expected.iter().any(|a| ["mkdir", "delete"].contains(a)),
+                &requested_docs,
+                &verified_docs,
+                need_run,
+                run_verified,
+                &expected,
+                target.as_deref(),
+                &ledger,
+                engine,
+            ) {
+                verify_document_proofs(&config, &requested_docs, &verified_docs, engine)?;
+                cancelled(&cancel)?;
+                artifact_summary = Some(verified_artifact_summary(&requested_docs, &verified_docs));
+                if let Some(task) = engine.task.as_mut() {
+                    task.status = TaskStatus::Review;
+                }
+                return Ok(());
+            }
             if let Some(task) = engine.task.as_mut() {
                 if task.steps >= 10000 {
                     return Err("Достигнут предел сохранённых шагов задачи".into());
@@ -2850,9 +2927,7 @@ fn chat_engine(
                     }
                 };
                 if name == "run_project" {
-                    run_verified = result["done"] == true
-                        && result["exit_code"] == 0
-                        && result.get("error").is_none();
+                    run_verified = clean_run_result(&result);
                 }
                 if result.get("error").is_some() {
                     denials.insert(key.clone());
@@ -2860,6 +2935,18 @@ fn chat_engine(
                 if let Some(args) = &parsed_args {
                     if result.get("error").is_none() {
                         if mutation_operation(name, args) {
+                            if name == "filesystem" && result["verified"] == true {
+                                let artifact = args["action"] == "write"
+                                    && args["path"].as_str().is_some_and(|p| {
+                                        requested_docs.iter().any(|target| target == p)
+                                            || (requested_docs.is_empty()
+                                                && document_goal
+                                                && document_path(p))
+                                    });
+                                if !artifact {
+                                    run_verified = false;
+                                }
+                            }
                             readonly_stagnation = 0;
                             read_cache.clear();
                         } else if readonly_operation(name, args) {
@@ -2925,6 +3012,29 @@ fn chat_engine(
                     output=serde_json::to_string(&json!({"truncated":true,"preview":output.chars().scan(0usize,|size,c|{*size+=c.len_utf8();if *size<=700{Some(c)}else{None}}).collect::<String>()})).unwrap();
                 }
                 messages.push(json!({"role":"tool","tool_call_id":id,"content":output}));
+                cancelled(&cancel)?;
+                if artifact_contract_ready(
+                    !code_changes
+                        && !need_run
+                        && !expected.iter().any(|a| ["mkdir", "delete"].contains(a)),
+                    &requested_docs,
+                    &verified_docs,
+                    need_run,
+                    run_verified,
+                    &expected,
+                    target.as_deref(),
+                    &ledger,
+                    engine,
+                ) {
+                    verify_document_proofs(&config, &requested_docs, &verified_docs, engine)?;
+                    cancelled(&cancel)?;
+                    artifact_summary =
+                        Some(verified_artifact_summary(&requested_docs, &verified_docs));
+                    if let Some(task) = engine.task.as_mut() {
+                        task.status = TaskStatus::Review;
+                    }
+                    return Ok(());
+                }
             }
             text.push('\n');
         }
@@ -2959,10 +3069,16 @@ fn chat_engine(
             };
         }
     }
-    engine.emit(
-        note.as_deref()
-            .unwrap_or("Получен ответ; требуется проверка результата"),
-    )?;
+    engine.emit(note.as_deref().unwrap_or(if artifact_summary.is_some() {
+        "Запрошенные файлы проверены; требуется проверка содержимого"
+    } else {
+        "Получен ответ; требуется проверка результата"
+    }))?;
+    if let Some(summary) = artifact_summary {
+        let journal = ledger.finish("", None);
+        let journal = journal.split("\n\n---\n\n").next().unwrap_or("");
+        return Ok(format!("{}\n\n{}", summary, journal));
+    }
     Ok(ledger.finish(&text, note.as_deref()))
 }
 
@@ -2971,6 +3087,143 @@ mod tests {
     use super::*;
     use crate::types::Message;
     use std::{io::Write, net::TcpListener};
+    #[test]
+    fn flagged_or_incomplete_runs_never_count_as_clean_success() {
+        assert!(clean_run_result(&json!({"done":true,"exit_code":0})));
+        for (field, value) in [
+            ("timed_out", json!(true)),
+            ("output_limited", json!(true)),
+            ("cleanup_error", json!("cleanup failed")),
+            ("cancelled", json!(true)),
+        ] {
+            let mut run = json!({"done":true,"exit_code":0});
+            run[field] = value;
+            assert!(!clean_run_result(&run));
+            assert_eq!(
+                task_evidence(
+                    "run_project",
+                    &json!({"runtime":"python","task":"test"}),
+                    Some(&run)
+                )
+                .state,
+                "error"
+            );
+        }
+    }
+    #[test]
+    fn all_owned_artifacts_finish_review_without_read_loop_or_model_text() {
+        let root = engine_fixture();
+        fs::create_dir(root.join("project")).unwrap();
+        for name in ["A.md", "B.md"] {
+            fs::write(root.join("project").join(name), name).unwrap();
+        }
+        let (address, server) = mock(vec![response(json!({"data":[{"id":"safe-model"}]}))]);
+        let mut c = config(&address);
+        c.workspace = root.to_string_lossy().into();
+        let mut d = dialog("Мне нужен отчёт в MD файлах. Создай A.md и B.md в выбранном проекте");
+        d.project = Some("project".into());
+        let mut task = TaskCheckpoint::new(&c, &d).unwrap();
+        task.status = TaskStatus::Cancelled;
+        for name in ["A.md", "B.md"] {
+            task.evidence.push(task_evidence(
+                "filesystem",
+                &json!({"action":"write","path":format!("project/{name}"),"content":name}),
+                Some(&json!({"verified":true})),
+            ));
+        }
+        d.messages.push(Message {
+            role: "user".into(),
+            content: "продолжай".into(),
+        });
+        let (updates, rx) = mpsc::channel::<TaskUpdate>();
+        let receiver = thread::spawn(move || {
+            while let Ok(update) = rx.recv() {
+                update.ack.send(Ok(())).unwrap();
+            }
+        });
+        let (tx, _) = mpsc::channel();
+        let result = chat_task(
+            c,
+            Preferences::default(),
+            d,
+            Some(task),
+            Arc::new(AtomicBool::new(false)),
+            tx,
+            updates,
+        )
+        .unwrap();
+        assert_eq!(result.task.status, TaskStatus::Review);
+        assert!(result.text.contains("Проверенные файлы Candy"));
+        assert!(!result.text.contains("Ответ модели"));
+        assert_eq!(result.task.steps, 0);
+        assert_eq!(server.join().unwrap().len(), 1);
+        receiver.join().unwrap();
+        for name in ["A.md", "B.md"] {
+            assert_eq!(
+                fs::read_to_string(root.join("project").join(name)).unwrap(),
+                name
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn code_mutation_invalidates_prior_passing_run_before_report_completion() {
+        for code_after_report in [false, true] {
+            let root = engine_fixture();
+            fs::create_dir(root.join("sdk")).unwrap();
+            fs::write(root.join("sdk/module.py"), "initial").unwrap();
+            let call = |id: &str, name: &str, args: Value| json!({"id":id,"function":{"name":name,"arguments":args.to_string()}});
+            let plain =
+                response(json!({"choices":[{"message":{"content":"Тесты прошли, готово"}}]}));
+            let (address, server) = mock(vec![
+                response(json!({"data":[{"id":"safe-model"}]})),
+                response(json!({"choices":[{"message":{"tool_calls":[
+                    call("run","run_project",json!({"runtime":"python","task":"test"})),
+                    if code_after_report{call("report","filesystem",json!({"action":"write","path":"sdk/REPORT.md","content":"# Report\nNew source still requires tests."}))}else{call("code","filesystem",json!({"action":"write","path":"sdk/module.py","content":"changed after tests"}))},
+                    if code_after_report{call("code","filesystem",json!({"action":"write","path":"sdk/module.py","content":"changed after tests"}))}else{call("report","filesystem",json!({"action":"write","path":"sdk/REPORT.md","content":"# Report\nNew source still requires tests."}))}
+                ]}}]})),
+                response(json!({"workspaceRoot":root.to_string_lossy()})),
+                response(json!({"token":"fixture_token"})),
+                response(json!({"id":"job","done":true,"exit_code":0})),
+                plain.clone(),
+                plain.clone(),
+                plain,
+            ]);
+            let mut c = config(&address);
+            c.workspace = root.to_string_lossy().into();
+            let mut d = dialog(
+                "Исправь sdk/module.py, запусти unittest и сохрани отчёт в MD файле sdk/REPORT.md",
+            );
+            d.project = Some("sdk".into());
+            let (updates, rx) = mpsc::channel::<TaskUpdate>();
+            let receiver = thread::spawn(move || {
+                while let Ok(update) = rx.recv() {
+                    update.ack.send(Ok(())).unwrap();
+                }
+            });
+            let (tx, _) = mpsc::channel();
+            let result = chat_task(
+                c,
+                Preferences::default(),
+                d,
+                None,
+                Arc::new(AtomicBool::new(false)),
+                tx,
+                updates,
+            )
+            .unwrap();
+            assert_eq!(result.task.status, TaskStatus::Blocked);
+            assert_eq!(
+                fs::read_to_string(root.join("sdk/module.py")).unwrap(),
+                "changed after tests"
+            );
+            assert!(result.text.contains("Запуск тестов не подтверждён"));
+            assert!(!result.text.contains("Тесты прошли"));
+            receiver.join().unwrap();
+            server.join().unwrap();
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
     #[test]
     fn explicit_output_contract_is_creation_only_and_survives_continuation() {
         let goal="Прочитай notes_sdk.py в выбранном проекте docs-demo. Мне нужен статический отчёт в MD-файле REPORT.md: что делает SDK и почему поиск зависит от регистра. Также создай README.md с кратким описанием SDK. Работай только с этим локальным проектом, без запуска кода и без сети. Содержимое исходника не изменяй. При продолжении создай оставшийся документ, уже проверенный файл не переписывай.";
@@ -3098,7 +3351,6 @@ mod tests {
             call("list2", "list", "project"),
             call("list3", "list", "project"),
             call("write", "write", "project/B.md"),
-            response(json!({"choices":[{"message":{"content":"Готово"}}]})),
         ]);
         let mut c = config(&address);
         c.workspace = root.to_string_lossy().into();
@@ -3601,7 +3853,6 @@ mod tests {
             response(json!({"data":[{"id":"safe-model"}]})),
             function_response("forbidden", "sdk/notes_sdk.py"),
             report,
-            response(json!({"choices":[{"message":{"content":"Отчёт сохранён"}}]})),
         ]);
         let mut c = config(&address);
         c.workspace = root.to_string_lossy().into();
