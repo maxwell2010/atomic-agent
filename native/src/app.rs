@@ -1,5 +1,5 @@
 use crate::{
-    api, services, state,
+    api, local_runtime, services, state,
     task::{self, TaskCheckpoint, TaskStatus},
     types::*,
     ui_theme::{self, Icon},
@@ -177,6 +177,7 @@ pub struct CandyApp {
     brand_texture: egui::TextureHandle,
     notice: String,
     status: String,
+    bootstrap_rx: Option<(String, String, mpsc::Receiver<Result<String, String>>)>,
     models: Vec<String>,
     catalog_rx: Option<mpsc::Receiver<(u64, Config, Result<Vec<String>, String>)>>,
     catalog_generation: u64,
@@ -253,6 +254,7 @@ impl CandyApp {
             ),
             notice: String::new(),
             status: initial_status,
+            bootstrap_rx: None,
             models: vec![],
             catalog_rx: None,
             catalog_generation: 0,
@@ -302,7 +304,12 @@ impl CandyApp {
         app.last_update = std::time::Instant::now() - std::time::Duration::from_secs(21600);
         app.update_status = "Проверка обновлений при запуске".into();
         if connect {
-            if !app.settings.provider.trim().is_empty() {
+            if app.state.config.auto_start_local
+                && Self::model_configured(&app.state.config)
+                && local_runtime::configured(&app.data, &app.state.config.provider)
+            {
+                app.start_local_runtime();
+            } else if !app.settings.provider.trim().is_empty() {
                 app.refresh_models();
             }
             app.refresh_gateway();
@@ -313,6 +320,27 @@ impl CandyApp {
         if let Err(e) = state::save(&self.data, &self.state) {
             self.notice = e;
         }
+    }
+    fn start_local_runtime(&mut self) {
+        if self.bootstrap_rx.is_some()
+            || self.rx.is_some()
+            || !Self::model_configured(&self.state.config)
+        {
+            return;
+        }
+        let data = self.data.clone();
+        let provider = self.state.config.provider.clone();
+        let model = self.state.config.model.clone();
+        if !local_runtime::configured(&data, &provider) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.bootstrap_rx = Some((provider.clone(), model.clone(), rx));
+        self.status =
+            "Запускаю локальный сервер модели; загрузка может занять несколько минут".into();
+        thread::spawn(move || {
+            let _ = tx.send(local_runtime::start(&data, &provider, &model));
+        });
     }
     fn active(&self) -> Option<&Dialog> {
         self.state.chats.iter().find(|c| c.id == self.state.active)
@@ -766,6 +794,11 @@ impl CandyApp {
         ui.separator();
     }
     fn submit(&mut self) {
+        if self.bootstrap_rx.is_some() {
+            self.notice =
+                "Модель ещё запускается. Черновик сохранён; дождитесь готовности сервера".into();
+            return;
+        }
         if self.rx.is_some() {
             return;
         }
@@ -838,6 +871,44 @@ impl CandyApp {
         });
     }
     fn poll(&mut self, ctx: &egui::Context) {
+        let startup = self
+            .bootstrap_rx
+            .as_ref()
+            .and_then(|(provider, model, rx)| {
+                let result = match rx.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Some(Err("Запуск модели прерван; повторите в настройках".into()))
+                    }
+                };
+                result.map(|r| (provider.clone(), model.clone(), r))
+            });
+        if let Some((provider, model, result)) = startup {
+            self.bootstrap_rx = None;
+            if provider == self.state.config.provider && model == self.state.config.model {
+                match result {
+                    Ok(_) => {
+                        if self.notice == "Модель ещё запускается. Черновик сохранён; дождитесь готовности сервера" {
+                            self.notice.clear();
+                        }
+                        self.status.clear();
+                        if self.settings.provider == provider && self.settings.model == model {
+                            self.refresh_models();
+                        }
+                        self.refresh_gateway();
+                    }
+                    Err(error) => {
+                        self.notice = error;
+                        self.status = "Сервер модели недоступен".into();
+                    }
+                }
+            }
+        }
+        if self.bootstrap_rx.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+
         self.receive_checkpoints();
         if let Some((generation, c, result)) =
             self.catalog_rx.as_ref().and_then(|r| r.try_recv().ok())
@@ -1583,7 +1654,8 @@ impl CandyApp {
             });
     }
     fn composer(&mut self, ctx: &egui::Context) {
-        let show_progress = self.rx.is_some() && !self.live_task_visible();
+        let show_progress =
+            self.bootstrap_rx.is_some() || (self.rx.is_some() && !self.live_task_visible());
         let font = egui::TextStyle::Body.resolve(&ctx.style());
         let available_width = (ctx.available_rect().width() - 32.0).min(760.0);
         let line = ctx.fonts(|f| f.row_height(&font));
@@ -1645,7 +1717,7 @@ impl CandyApp {
                         ui.spinner();
                         ui.add(
                             egui::Label::new(
-                                if self.cancel.load(Ordering::Relaxed) { "Остановка запрошена; ожидаю текущую операцию" } else { self.logs
+                                if self.bootstrap_rx.is_some() { "Запускается локальная модель. Ожидаю готовности сервера" } else if self.cancel.load(Ordering::Relaxed) { "Остановка запрошена; ожидаю текущую операцию" } else { self.logs
                                     .last()
                                     .map(String::as_str)
                                     .unwrap_or("Candy работает") },
@@ -2104,6 +2176,8 @@ impl CandyApp {
                                     &mut self.settings.auto_updates,
                                     "Проверять подписанные обновления",
                                 );
+                                ui.checkbox(&mut self.settings.auto_start_local,"Запускать зарегистрированную локальную модель при открытии Candy");
+                                if ui.add_enabled(self.bootstrap_rx.is_none() && self.rx.is_none() && local_runtime::configured(&self.data,&self.state.config.provider),egui::Button::new("Запустить локальную модель сейчас")).clicked(){self.start_local_runtime();}
                                 ui.label(&self.update_status);
                                 if ui
                                     .add_enabled(
@@ -3181,6 +3255,68 @@ impl eframe::App for CandyApp {
 #[cfg(test)]
 mod first_run_tests {
     use super::*;
+    #[test]
+    fn runtime_startup_preserves_draft_and_failure_or_disconnect_unblocks_ui() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        app.draft = "сохранить черновик".into();
+        let (tx, rx) = mpsc::channel();
+        app.bootstrap_rx = Some((
+            app.state.config.provider.clone(),
+            app.state.config.model.clone(),
+            rx,
+        ));
+        app.submit();
+        assert_eq!(app.draft, "сохранить черновик");
+        assert!(app.rx.is_none());
+        tx.send(Err("Проверочная ошибка runtime".into())).unwrap();
+        app.poll(&egui::Context::default());
+        assert!(app.bootstrap_rx.is_none());
+        assert_eq!(app.notice, "Проверочная ошибка runtime");
+        assert_eq!(app.draft, "сохранить черновик");
+        let (tx, rx) = mpsc::channel();
+        app.bootstrap_rx = Some((
+            app.state.config.provider.clone(),
+            app.state.config.model.clone(),
+            rx,
+        ));
+        drop(tx);
+        app.poll(&egui::Context::default());
+        assert!(app.bootstrap_rx.is_none());
+        assert!(app.notice.contains("прерван"));
+    }
+    #[test]
+    fn successful_runtime_start_does_not_hide_unrelated_save_error() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        let (tx, rx) = mpsc::channel();
+        app.bootstrap_rx = Some((
+            app.state.config.provider.clone(),
+            app.state.config.model.clone(),
+            rx,
+        ));
+        app.notice = "Не удалось сохранить контрольную точку".into();
+        app.settings.provider = "https://example.com/v1".into();
+        tx.send(Ok("ready".into())).unwrap();
+        app.poll(&egui::Context::default());
+        assert_eq!(app.notice, "Не удалось сохранить контрольную точку");
+        assert!(app.bootstrap_rx.is_none());
+    }
+    #[test]
+    fn absent_runtime_profile_never_starts_docker_and_old_result_cannot_replace_new_provider() {
+        let f = Fixture::new();
+        let mut app = f.app();
+        app.start_local_runtime();
+        assert!(app.bootstrap_rx.is_none());
+        let (tx, rx) = mpsc::channel();
+        app.bootstrap_rx = Some(("http://127.0.0.1:8089/v1".into(), "old".into(), rx));
+        app.notice = "keep new provider".into();
+        tx.send(Ok("ready".into())).unwrap();
+        app.poll(&egui::Context::default());
+        assert!(app.bootstrap_rx.is_none());
+        assert_eq!(app.notice, "keep new provider");
+        assert!(app.catalog_rx.is_none());
+    }
     #[test]
     fn trash_clear_requires_phrase_and_snapshot_and_persists_without_other_data_loss() {
         let f = Fixture::new();

@@ -54,6 +54,7 @@ pub struct Config {
     pub max_tokens: u32,
     pub temperature: f32,
     pub auto_updates: bool,
+    pub auto_start_local: bool,
     pub api_key_file: String,
 }
 impl Default for Config {
@@ -67,6 +68,7 @@ impl Default for Config {
             max_tokens: 2048,
             temperature: 0.7,
             auto_updates: true,
+            auto_start_local: true,
             api_key_file: String::new(),
         }
     }

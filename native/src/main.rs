@@ -3,6 +3,7 @@ mod api;
 mod app;
 mod boundary;
 mod icon;
+mod local_runtime;
 mod services;
 mod state;
 mod task;
