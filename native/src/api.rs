@@ -941,6 +941,20 @@ fn validate_document_calls(calls: &[Value], pending: &[String]) -> Result<(), St
     }
     Ok(())
 }
+// Validate the same project-scoped paths that execution will use. A basename
+// such as REPORT.md must not fail the stricter forced-output contract.
+fn validate_scoped_document_calls(calls: &[Value], pending: &[String], project: Option<&str>) -> Result<(), String> {
+    let mut scoped = calls.to_vec();
+    for call in &mut scoped {
+        if call["function"]["name"] == "filesystem" {
+            let raw = call["function"]["arguments"].as_str().ok_or("Нет JSON обязательной записи")?;
+            let args: Value = serde_json::from_str(raw).map_err(|_| "Некорректный JSON обязательной записи")?;
+            call["function"]["arguments"] = json!(serde_json::to_string(&scoped_filesystem_args(project, &args)?).map_err(|_| "Некорректные параметры записи")?);
+        }
+    }
+    validate_document_calls(&scoped, pending)
+}
+
 fn restored_document_proofs(
     config: &Config,
     targets: &[String],
@@ -2891,6 +2905,7 @@ fn chat_engine(
     let mut denials = std::collections::HashSet::<String>::new();
     let mut read_cache = std::collections::HashMap::<String, Value>::new();
     let mut calls_used = 0usize;
+    let mut document_contract_retry = 0usize;
     let outcome = (|| -> Result<(), String> {
         for step in 0..MAX_STEPS {
             cancelled(&cancel)?;
@@ -2964,12 +2979,15 @@ fn chat_engine(
             } else {
                 Some(json!({"pending":pending_docs,"verified":verified_docs}))
             };
-            let context = request_context_outputs(
+            let mut context = request_context_outputs(
                 &mut messages,
                 context_base,
                 engine.task.as_ref(),
                 facts.as_ref(),
             )?;
+            if !forced_docs.is_empty() {
+                context.push(json!({"role":"system","content":format!("Заверши запрошенный отчёт сейчас. Следующий вызов: filesystem, action=write, path один из {:?}, content - непустой отчёт по уже полученным фактам инструментов. Не перечитывай исходники, не повторяй тесты, не меняй другие файлы. Укажи фактический результат тестов; не придумывай данные.", forced_docs)}));
+            }
             let _ = progress.send(format!("Шаг {}: запрос к модели", step + 1));
             let forced_name = if force_run {
                 Some("run_project")
@@ -3154,7 +3172,16 @@ fn chat_engine(
             force_run = false;
             let calls = calls.unwrap();
             if !forced_docs.is_empty() {
-                validate_document_calls(calls, &forced_docs)?;
+                if let Err(error) = validate_scoped_document_calls(calls, &forced_docs, dialog.project.as_deref()) {
+                    if document_contract_retry < 1 {
+                        document_contract_retry += 1;
+                        // No tool from this response has executed. One bounded repair request.
+                        messages.push(json!({"role":"system","content":format!("Предыдущий вызов отклонён до исполнения: {error}. Выполни только запись запрошенного выходного документа с content, action=write и правильным path.")}));
+                        force_filesystem = true;
+                        continue;
+                    }
+                    return Err(error);
+                }
             }
             forced_docs.clear();
             if calls_used + calls.len() > MAX_CALLS {
@@ -4582,6 +4609,16 @@ mod tests {
         );
         assert_eq!(failure.state, "error");
         assert!(!failure.detail.contains("all passed"));
+    }
+    #[test]
+    fn forced_report_accepts_project_relative_basename_but_never_other_paths_or_reads() {
+        let call = |action: &str, path: &str| json!({"function":{"name":"filesystem","arguments":json!({"action":action,"path":path,"content":"# Verified report"}).to_string()}});
+        let pending = vec!["sdk/REPORT.md".into()];
+        assert!(validate_scoped_document_calls(&[call("write","REPORT.md")], &pending, Some("sdk")).is_ok());
+        assert!(validate_scoped_document_calls(&[call("write","sdk/REPORT.md")], &pending, Some("sdk")).is_ok());
+        for (action,path) in [("read","REPORT.md"),("write","other/REPORT.md"),("write","../REPORT.md"),("write","README.md")] {
+            assert!(validate_scoped_document_calls(&[call(action,path)], &pending, Some("sdk")).is_err());
+        }
     }
     #[test]
     fn unavailable_runner_error_is_actionable_without_raw_output_or_false_completion() {
