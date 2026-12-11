@@ -166,6 +166,8 @@ fn task_evidence(name: &str, args: &Value, result: Option<&Value>) -> TaskEviden
             .into(),
             detail: if result.is_none() {
                 "Запуск подготовлен; результата ещё нет".into()
+            } else if let Some(error) = result.and_then(|r| r["error"].as_str()) {
+                metadata_text(&format!("Запуск не подтверждён: {error}"), 256)
             } else {
                 format!(
                     "Песочница: done={}, exit_code={}",
@@ -1287,6 +1289,22 @@ fn decode(mut response: Response) -> Result<Value, String> {
     }
     serde_json::from_slice(&data).map_err(|_| "Сервис вернул некорректный JSON".into())
 }
+// Only classify availability errors; never echo raw backend output or credentials.
+fn gateway_failure(status: u16, body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+    if ["name or service not known", "temporary failure in name resolution", "connection refused", "execution backend is disabled"].iter().any(|message| text.contains(message)) {
+        return "Служба инструмента недоступна: песочница остановлена, не готова или отключена. Проверьте локальные службы в настройках Candy.".into();
+    }
+    format!("Локальный шлюз вернул HTTP {status}. Откройте настройки и проверьте доступность службы инструмента.")
+}
+fn decode_gateway(mut response: Response) -> Result<Value, String> {
+    if response.status().is_success() { return decode(response); }
+    let status = response.status().as_u16();
+    let mut body = Vec::new();
+    let _ = response.by_ref().take(4096).read_to_end(&mut body);
+    Err(gateway_failure(status, &body))
+}
+
 fn bounded_body(value: &Value) -> Result<Vec<u8>, String> {
     let data = serde_json::to_vec(value).map_err(|_| "Неверный JSON запроса")?;
     if data.len() > LIMIT {
@@ -1603,7 +1621,7 @@ pub fn gateway(config: &Config, action: &str, payload: Value) -> Result<Value, S
     {
         return Err("Некорректный токен шлюза".into());
     }
-    decode(
+    decode_gateway(
         http.post(endpoint(&base, &format!("workspace/{action}"))?)
             .header("Content-Type", "application/json")
             .header("X-Workspace-Token", token)
@@ -3332,7 +3350,7 @@ fn chat_engine(
 
                 if dispatched_mutation && result.get("error").is_some() {
                     ledger.record(name, parsed_args.as_ref(), &result);
-                    return Err("После отправки операции получена ошибка. Состояние неизвестно; автоматический повтор запрещён, требуется проверка".into());
+                    return Err(format!("Не получено подтверждение операции. {} Автоматический повтор не выполнялся. Для новой проверки отправьте конкретное задание.", result["error"].as_str().unwrap_or("Причина недоступна.")));
                 }
                 if document_goal
                     && name == "filesystem"
@@ -4564,6 +4582,16 @@ mod tests {
         );
         assert_eq!(failure.state, "error");
         assert!(!failure.detail.contains("all passed"));
+    }
+    #[test]
+    fn unavailable_runner_error_is_actionable_without_raw_output_or_false_completion() {
+        let error = gateway_failure(400, b"Workspace request failed: Temporary failure in name resolution SECRET_VALUE");
+        assert!(error.contains("песочница"));
+        assert!(!error.contains("SECRET_VALUE"));
+        let evidence = task_evidence("run_project", &json!({"runtime":"python","task":"test"}), Some(&json!({"error":error})));
+        assert_eq!(evidence.state, "error");
+        assert!(evidence.detail.contains("Запуск не подтверждён"));
+        assert!(!evidence.detail.contains("done=false"));
     }
     #[test]
     fn sdk_negative_sentence_does_not_cancel_next_positive_action() {

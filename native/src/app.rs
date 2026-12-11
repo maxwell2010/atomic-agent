@@ -678,11 +678,11 @@ impl CandyApp {
             TaskStatus::Cancelled => "Остановлена пользователем",
         };
         ui.horizontal_wrapped(|ui| {
-            ui.label(
+            measured("task-status", ui.label(
                 RichText::new(format!("Задача · {label}"))
                     .small()
                     .color(Color32::from_rgb(211, 173, 124)),
-            );
+            ));
             let resumable = !matches!(checkpoint.status, TaskStatus::Review);
             if resumable
                 && measured(
@@ -1995,7 +1995,6 @@ impl CandyApp {
                                 .layout(egui::Layout::top_down(egui::Align::Min)),
                         );
                         let ui = &mut content;
-                        self.task_panel(ui);
                         if messages.is_empty() {
                             ui.add_space((ui.available_height() * 0.2).min(60.0));
                             ui.heading("С чем помочь?");
@@ -2033,6 +2032,8 @@ impl CandyApp {
                             }
                             ui.add_space(10.0);
                         }
+                        // The live task belongs below the latest exchange, not above the conversation.
+                        self.task_panel(ui);
                         outer.advance_cursor_after_rect(content.min_rect());
                     });
             });
@@ -2715,6 +2716,20 @@ mod checkpoint_ui_tests {
             events,
             ..Default::default()
         }
+    }
+    #[test]
+    fn task_status_follows_latest_user_message_in_conversation() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        app.state.chats[0].messages.push(Message { role:"assistant".into(), content:"Первый ответ".into() });
+        app.state.chats[0].messages.push(Message { role:"user".into(), content:"Продолжай проверку".into() });
+        let checkpoint = TaskCheckpoint::new(&app.state.config, app.active().unwrap()).unwrap();
+        app.state.tasks.insert(app.state.active.clone(), checkpoint);
+        let _ = ctx.run(frame(vec![]), |ctx| { app.composer(ctx); app.central(ctx); });
+        let user = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("message-user-2"))).unwrap();
+        let status = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("task-status"))).unwrap();
+        assert!(status.top() > user.bottom(), "task status must follow the latest user message");
     }
     #[test]
     fn checkpoint_ack_follows_atomic_disk_save_and_survives_reload() {

@@ -81,10 +81,10 @@ fn profile(data: &Path, provider: &str) -> Result<Profile, String> {
     }
     let p: Profile = serde_json::from_slice(&bytes).map_err(|_| "Некорректный runtime профиль")?;
     if p.provider != provider
-        || p.containers.len() != 3
+        || !(3..=12).contains(&p.containers.len())
         || p.containers.first() != Some(&p.engine)
         || !p.containers.iter().all(|n| name(n))
-        || (0..3).any(|i| p.containers[i + 1..].contains(&p.containers[i]))
+        || (0..p.containers.len()).any(|i| p.containers[i + 1..].contains(&p.containers[i]))
     {
         return Err("Runtime профиль не соответствует provider или списку контейнеров".into());
     }
@@ -407,11 +407,11 @@ pub fn start(data: &Path, provider: &str, model: &str) -> Result<String, String>
     if model.is_empty() || model.len() > 128 {
         return Err("Не выбрана модель runtime".into());
     }
-    if loaded(provider, model)? {
+    if loaded(provider, model)? && p.containers.len() == 3 {
         return Ok("Локальная модель уже готова".into());
     }
     let _lock = StartupLock::acquire(data, &format!("{}|{}", p.engine, provider))?;
-    if loaded(provider, model)? {
+    if loaded(provider, model)? && p.containers.len() == 3 {
         return Ok("Локальная модель уже готова".into());
     }
     if command("docker", &["info", "--format", "{{.OSType}}"]).is_err() {
@@ -461,7 +461,10 @@ pub fn start(data: &Path, provider: &str, model: &str) -> Result<String, String>
         if container == &p.engine && inspect["state"]["Status"] == "running" {
             continue;
         }
-        command("docker", &["start", container])?;
+        let running = command("docker", &["inspect", "--format", "{{.State.Running}}", container])?;
+        if running.trim() != "true" {
+            command("docker", &["start", container])?;
+        }
     }
     let began = Instant::now();
     while began.elapsed() < Duration::from_secs(300) {
@@ -548,6 +551,10 @@ mod tests {
         assert!(!configured(&dir, "http://127.0.0.1:8088/v1"));
         fs::write(dir.join("local-runtime.json"),r#"{"provider":"http://127.0.0.1:8088/v1","engine":"engine","containers":["engine","front","gateway"]}"#).unwrap();
         assert!(configured(&dir, "http://127.0.0.1:8088/v1"));
+        fs::write(dir.join("local-runtime.json"),r#"{"provider":"http://127.0.0.1:8088/v1","engine":"engine","containers":["engine","front","gateway","python","workspace"]}"#).unwrap();
+        assert!(configured(&dir, "http://127.0.0.1:8088/v1"));
+        fs::write(dir.join("local-runtime.json"),r#"{"provider":"http://127.0.0.1:8088/v1","engine":"engine","containers":["engine","front","gateway","engine"]}"#).unwrap();
+        assert!(!configured(&dir, "http://127.0.0.1:8088/v1"));
         assert!(!configured(&dir, "http://localhost:8088/v1"));
         assert!(!configured(&dir, "https://example.com/v1"));
         assert!(!name("-bad"));
