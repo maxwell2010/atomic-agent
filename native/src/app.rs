@@ -2823,7 +2823,15 @@ impl CandyApp {
 fn task_action_line(evidence: &task::TaskEvidence) -> String {
     let target = &evidence.target;
     if evidence.state == "error" {
-        return format!("Ошибка операции · {} · {target}", evidence.action);
+        let context = [evidence.action.as_str(), target.as_str()]
+            .into_iter().filter(|value| !value.is_empty()).collect::<Vec<_>>().join(" · ");
+        // Evidence contains the API's bounded, translated reason, never raw server HTML.
+        let reason: String = evidence.detail.chars().take(256).collect();
+        return if reason.is_empty() {
+            format!("Ошибка операции · {context}")
+        } else {
+            format!("Ошибка операции · {context}: {reason}")
+        };
     }
     if evidence.tool == "run_project" {
         let (runtime, action) = evidence
@@ -2933,6 +2941,15 @@ fn configure_theme(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod checkpoint_ui_tests {
+    #[test]
+    fn error_action_line_includes_reason_without_empty_target_separator() {
+        let evidence = task::TaskEvidence {
+            tool: "browser_site".into(), action: "html".into(), target: String::new(),
+            state: "error".into(), detail: "Сессия Chromium истекла".into(),
+            sha256: None, receipt: None,
+        };
+        assert_eq!(task_action_line(&evidence), "Ошибка операции · html: Сессия Chromium истекла");
+    }
     use super::*;
     struct Fixture(PathBuf);
     impl Fixture {

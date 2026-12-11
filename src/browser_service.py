@@ -109,7 +109,7 @@ async def handle(obj):
         await asyncio.to_thread(allow)
         context=await BROWSER.new_context(accept_downloads=False,service_workers='block',viewport={'width':1280,'height':800},ignore_https_errors=False)
         context.set_default_timeout(5000);context.set_default_navigation_timeout(20000)
-        s={'id':secrets.token_urlsafe(16),'context':context,'created':time.monotonic(),'console':[],'network':[],'origin':approved};SESSION=s
+        s={'id':secrets.token_urlsafe(16),'context':context,'created':time.monotonic(),'console':[],'network':[],'origin':approved,'requested_url':clean};SESSION=s
         async def route(r):
             try:
                 request=r.request
@@ -133,20 +133,29 @@ async def handle(obj):
         context.on('page',lambda popup:popup.close() if popup!=page else None)
         try:await page.goto(clean,wait_until='domcontentloaded');return await snapshot()
         except Exception as e:return {'session':s['id'],'url':page.url,'error':str(e)[:1000],'scope':LIMITATIONS}
+    if action in ('snapshot','html','network','performance','console') and 'url' in obj:
+        # Native model reads supply only an exact USER-approved URL; the browser
+        # independently preserves its public-URL, egress and same-origin guards.
+        # One open at most, no read retry and no extension of the five-minute TTL.
+        clean,_,_=validate_url(obj['url'])
+        if not SESSION or time.monotonic()-SESSION['created']>=300 or SESSION.get('requested_url')!=clean:
+            opened=await handle({'action':'open','url':clean})
+            if opened.get('error'):
+                await close_session();raise ValueError('Browser page open failed; no read result')
     if not SESSION or time.monotonic()-SESSION['created']>=300:
         await close_session();raise ValueError('Session expired; open a public URL manually')
     s=SESSION;page=s['page']
     if obj.get('session') is not None and obj['session']!=s['id']:raise ValueError('Browser session changed; refresh the page snapshot')
     if s.get('kind')=='preview' and action not in ('snapshot','console','html','network','performance','screenshot'):raise ValueError('Interactive actions are disabled for file previews')
     if action=='snapshot':return await snapshot()
-    if action=='console':return {'session':s['id'],'console':s['console'][-50:]}
+    if action=='console':return {'session':s['id'],'url':sanitized_url(page.url),'console':s['console'][-50:]}
     if action=='html':
         result=await asyncio.wait_for(view_target(s).evaluate(HTML_VIEW),timeout=5)
-        return {'session':s['id'],**result,'scope':'Rendered HTML view, maximum 20000 characters. Form input values/textarea content and recognizable CSRF/token metadata omitted. Other public page markup may contain ephemeral site data. Does not read cookies, storage or browser credentials. '+s.get('scope',LIMITATIONS)}
-    if action=='network':return {'session':s['id'],'network':s['network'][-80:],'scope':'Last 80 response/requestfailed metadata events observed in this session only. Query values, userinfo and fragments omitted. URL paths may still contain public site identifiers. No request/response headers, cookies, authorization or bodies; no replay, scanning or extra requests. '+s.get('scope',LIMITATIONS)}
+        return {'session':s['id'],'url':sanitized_url(page.url),**result,'scope':'Rendered HTML view, maximum 20000 characters. Form input values/textarea content and recognizable CSRF/token metadata omitted. Other public page markup may contain ephemeral site data. Does not read cookies, storage or browser credentials. '+s.get('scope',LIMITATIONS)}
+    if action=='network':return {'session':s['id'],'url':sanitized_url(page.url),'network':s['network'][-80:],'scope':'Last 80 response/requestfailed metadata events observed in this session only. Query values, userinfo and fragments omitted. URL paths may still contain public site identifiers. No request/response headers, cookies, authorization or bodies; no replay, scanning or extra requests. '+s.get('scope',LIMITATIONS)}
     if action=='performance':
         result=await asyncio.wait_for(view_target(s).evaluate(PERFORMANCE_VIEW),timeout=5)
-        return {'session':s['id'],**result,'scope':'Read-only navigation timing and DOM counts from fixed predefined code. Observed one page/load, not a Lighthouse score or complete performance audit. '+s.get('scope',LIMITATIONS)}
+        return {'session':s['id'],'url':sanitized_url(page.url),**result,'scope':'Read-only navigation timing and DOM counts from fixed predefined code. Observed one page/load, not a Lighthouse score or complete performance audit. '+s.get('scope',LIMITATIONS)}
     if action=='screenshot':
         image=await page.screenshot(type='jpeg',quality=55,full_page=False)
         if len(image)>512*1024:raise ValueError('Screenshot exceeds limit')

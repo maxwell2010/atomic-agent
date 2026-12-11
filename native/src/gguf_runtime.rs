@@ -14,6 +14,28 @@ const OWNER_LABEL: &str = "com.mintcandy.atomic-agent.gguf";
 const MIB: u64 = 1024 * 1024;
 const MAX_COMMAND_OUTPUT: usize = 262144;
 pub const MODEL_ID: &str = "local-gguf-model";
+const INGRESS_IMAGE: &str = "sha256:11f110da5234c56a6b535d2bc422c764586ac6ff20a7d799035d2f60ed03c224";
+// Fixed application code, not a shell or a user-supplied Python program. The image
+// already contains the reviewed bounded provider transport and input validation.
+const INGRESS_SOURCE: &str = r#"import sys
+sys.path.insert(0, '/app')
+import proxy_v2
+class Ingress(proxy_v2.Proxy):
+    def _allowed(self):
+        parts = self.raw_requestline.split()
+        return len(parts) == 3 and (parts[0], parts[1]) in ((b'GET', b'/health'), (b'GET', b'/v1/models'), (b'POST', b'/v1/chat/completions')) and ((self.command == 'GET' and self.path in ('/health', '/v1/models')) or (self.command == 'POST' and self.path == '/v1/chat/completions'))
+    def _forward(self):
+        if not self._allowed():
+            self.reject(404, 'Path is not allowed')
+            return
+        return super()._forward()
+    def do_GET(self):
+        return self._forward()
+    def do_POST(self):
+        return self._forward()
+proxy_v2.http.server.ThreadingHTTPServer(('0.0.0.0', 8080), Ingress).serve_forever()
+"#;
+fn ingress_hash()->String { format!("{:x}",Sha256::digest(INGRESS_SOURCE.as_bytes())) }
 /// Narrow initial allowlist, checked against b12977 src/models/{llama,qwen2,qwen3}.cpp.
 /// Presence here still does not certify every tensor quantization or memory layout.
 pub const SUPPORTED_ARCHITECTURES: &[&str] = &["llama", "qwen2", "qwen3"];
@@ -183,15 +205,22 @@ pub fn available(approval:&AdapterApproval)->Result<(),String>{
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Lease {profile:Profile, nonce:String, profile_hash:String, model_sha256:String}
+pub struct Lease {profile:Profile, nonce:String, profile_hash:String, model_sha256:String,
+    #[serde(default,skip_serializing_if="Option::is_none")] ingress:Option<IngressSpec>}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IngressSpec {version:u32,image:String,source_sha256:String}
 impl Lease {
     pub fn container(&self)->String{format!("atomic-gguf-{}",self.profile.instance_id)}
     pub fn network(&self)->String{format!("atomic-gguf-net-{}",self.profile.instance_id)}
+    fn proxy(&self)->String{format!("atomic-gguf-ingress-{}",self.profile.instance_id)}
+    fn front(&self)->String{format!("atomic-gguf-front-{}",self.profile.instance_id)}
     pub fn matches_profile(&self,profile:&Profile)->bool { self.validate().is_ok() && profile_hash(profile).is_ok_and(|hash|hash==self.profile_hash) }
     pub fn profile(&self)->&Profile {&self.profile}
     pub fn model_sha256(&self)->&str {&self.model_sha256}
     fn labels(&self)->Vec<(String,String)>{vec![(OWNER_LABEL.into(),OWNER.into()),("com.mintcandy.gguf.lease".into(),self.nonce.clone()),("com.mintcandy.gguf.profile".into(),self.profile_hash.clone()),("com.mintcandy.gguf.sha256".into(),self.model_sha256.clone())]}
-    fn validate(&self)->Result<(),String>{self.profile.validate()?;if !hex(&self.nonce)||!hex(&self.profile_hash)||!hex(&self.model_sha256)||self.profile_hash!=profile_hash(&self.profile)?{return Err("Некорректный lease GGUF".into());}Ok(())}
+    fn validate(&self)->Result<(),String>{self.profile.validate()?;if !hex(&self.nonce)||!hex(&self.profile_hash)||!hex(&self.model_sha256)||self.profile_hash!=profile_hash(&self.profile)?{return Err("Некорректный lease GGUF".into());}
+        if self.ingress.as_ref().is_some_and(|p|p.version!=1||p.image!=INGRESS_IMAGE||p.source_sha256!=ingress_hash()){return Err("Неизвестный ingress lease; автоматические действия запрещены".into());}Ok(())}
 }
 fn profile_hash(p:&Profile)->Result<String,String>{Ok(format!("{:x}",Sha256::digest(serde_json::to_vec(p).map_err(|_|"Некорректный профиль")?)))}
 fn owned_labels(value:&Value,lease:&Lease,container:bool)->bool {
@@ -214,7 +243,12 @@ fn owned_container(v:&Value,l:&Lease)->bool{
         && v["HostConfig"]["PidsLimit"]==128
         && v["HostConfig"]["NanoCpus"]==u64::from(l.profile.cpus)*1_000_000_000
         && v["HostConfig"]["NetworkMode"]==l.network()
-        && v["HostConfig"]["PortBindings"]==json!({"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":l.profile.port.to_string()}]})
+        && if l.ingress.is_some() {
+            (v["HostConfig"]["PortBindings"].is_null()||v["HostConfig"]["PortBindings"].as_object().is_some_and(|m|m.is_empty()))
+                && (v["NetworkSettings"]["Ports"].is_null()||v["NetworkSettings"]["Ports"].as_object().is_some_and(|m|m.values().all(|v|v.is_null())))
+                && v["NetworkSettings"]["Networks"].as_object().is_some_and(|m|m.len()==1&&m.contains_key(&l.network()))
+                && v["Config"]["Cmd"]==json!(model_args(&l.profile))
+        }else{v["HostConfig"]["PortBindings"]==json!({"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":l.profile.port.to_string()}]})}
 }
 fn windows_mount_path(s:&str)->Option<String>{
     let source=s.strip_prefix(r"\\?\").unwrap_or(s).replace('\\',"/");
@@ -236,21 +270,207 @@ fn model_container(v:&Value,p:&Profile)->bool {
     if p.current_engine.as_ref().is_some_and(|e|v["Id"]==e.container_id&&v["Image"]==e.image_id){return true;}
     ["Entrypoint","Cmd"].iter().any(|field|v["Config"][*field].as_array().is_some_and(|parts|parts.iter().filter_map(Value::as_str).any(|s|matches!(s.rsplit(['/', '\\']).next().unwrap_or(s),"llama-server"|"llama-server.exe"|"strata"|"strata.exe"))))
 }
-fn preflight(d:&impl Docker,p:&Profile)->Result<(),String>{
+fn preflight(d:&impl Docker,p:&Profile)->Result<(),String>{preflight_except(d,p,&[])}
+fn preflight_except(d:&impl Docker,p:&Profile,except:&[String])->Result<(),String>{
     if !image_ok(&inspect(d,"image",&p.adapter.image_id)?,&p.adapter){return Err("Подтверждённый локальный CPU-образ недоступен; pull не выполняется".into());}
     let memory=d.call(&args(&["info","--format","{{json .MemTotal}}"] ))?.trim().parse::<u64>().map_err(|_|"Нет бюджета памяти Docker")?;
     if u64::from(p.memory_mib)*MIB>memory.saturating_mul(3)/4{return Err("Профиль потребляет более 75% памяти Docker; уменьшите модель/бюджет или явно настройте Docker".into());}
     let running=d.call(&args(&["ps","--quiet","--no-trunc"]))?;let ids:Vec<_>=running.split_whitespace().collect();
     if ids.len()>64||ids.iter().any(|s|!hex(s)){return Err("Слишком много или некорректные контейнеры для preflight".into());}
-    for id in ids {let v=inspect(d,"container",id)?;
+    for id in ids {if except.iter().any(|e|e==id){continue;}let v=inspect(d,"container",id)?;
         if p.current_engine.as_ref().is_some_and(|e|id==e.container_id&&v["Image"]!=e.image_id){return Err("Привязанная текущая модель изменилась; повторно проверьте профиль".into());}
         if model_container(&v,p){return Err("Другая локальная модель уже запущена. Переключите её явно; Atomic Agent не остановит Strata и не запустит второй GGUF автоматически.".into());}}
     Ok(())
 }
 fn create_args(lease:&Lease)->Result<Vec<String>,String>{
-    lease.validate()?;let p=&lease.profile;let source=mount_source(&p.file.selection.path)?;let mut a=args(&["create","--pull=never","--name",&lease.container(),"--network",&lease.network(),"--publish",&format!("127.0.0.1:{}:8080",p.port),"--read-only","--user","65534:65534","--cap-drop","ALL","--security-opt","no-new-privileges:true","--pids-limit","128","--cpus",&p.cpus.to_string(),"--memory",&format!("{}m",p.memory_mib),"--memory-swap",&format!("{}m",p.memory_mib),"--shm-size","64m","--tmpfs","/tmp:rw,noexec,nosuid,size=64m","--dns","127.0.0.1","--log-driver","json-file","--log-opt","max-size=1m","--log-opt","max-file=1","--mount",&format!("type=bind,src={source},dst=/models/model.gguf,readonly"),"--entrypoint","/opt/llama/llama-server"]);
+    lease.validate()?;let p=&lease.profile;let source=mount_source(&p.file.selection.path)?;let mut a=args(&["create","--pull=never","--name",&lease.container(),"--network",&lease.network(),"--read-only","--user","65534:65534","--cap-drop","ALL","--security-opt","no-new-privileges:true","--pids-limit","128","--cpus",&p.cpus.to_string(),"--memory",&format!("{}m",p.memory_mib),"--memory-swap",&format!("{}m",p.memory_mib),"--shm-size","64m","--tmpfs","/tmp:rw,noexec,nosuid,size=64m","--dns","127.0.0.1","--log-driver","json-file","--log-opt","max-size=1m","--log-opt","max-file=1","--mount",&format!("type=bind,src={source},dst=/models/model.gguf,readonly"),"--entrypoint","/opt/llama/llama-server"]);
+    if lease.ingress.is_none(){a.extend(args(&["--publish",&format!("127.0.0.1:{}:8080",p.port)]));}
     for (k,v) in lease.labels(){a.extend(args(&["--label",&format!("{k}={v}")]));}
-    a.push(p.adapter.image_id.clone());a.extend(args(&["--model","/models/model.gguf","--alias",MODEL_ID,"--host","0.0.0.0","--port","8080","--ctx-size",&p.context.to_string(),"--n-gpu-layers","0","--parallel","1","--threads",&p.cpus.to_string(),"--offline","--no-ui-mcp-proxy","--no-webui","--chat-template-kwargs","{\"enable_thinking\":false}"]));Ok(a)
+    a.push(p.adapter.image_id.clone());a.extend(model_args(p));Ok(a)
+}
+fn model_args(p:&Profile)->Vec<String>{
+    args(&["--model","/models/model.gguf","--alias",MODEL_ID,"--host","0.0.0.0","--port","8080","--ctx-size",&p.context.to_string(),"--n-gpu-layers","0","--parallel","1","--threads",&p.cpus.to_string(),"--offline","--no-ui-mcp-proxy","--no-webui","--chat-template-kwargs",r#"{"enable_thinking":false}"#])
+}
+
+fn ingress_image_ok(v:&Value)->bool{
+    v["Id"]==INGRESS_IMAGE&&v["Os"]=="linux"&&v["Architecture"]=="amd64"
+        && v["Config"]["User"]=="65534:65534"&&v["Config"]["Entrypoint"].is_null()
+        && v["Config"]["Cmd"]==json!(["python","-I","/app/proxy_v2.py"])
+        && (v["Config"]["Volumes"].is_null()||v["Config"]["Volumes"].as_object().is_some_and(|m|m.is_empty()))
+        && image_environment(v).is_some()
+}
+fn image_environment(v:&Value)->Option<Vec<String>>{
+    let a=v["Config"]["Env"].as_array()?;if a.len()>24{return None;}
+    let mut env=Vec::new();let mut names=std::collections::BTreeSet::new();
+    for value in a{let s=value.as_str()?;let (key,val)=s.split_once('=')?;
+        if !matches!(key,"PATH"|"LANG"|"GPG_KEY"|"PYTHON_VERSION"|"PYTHON_SHA256"|"PYTHONDONTWRITEBYTECODE")||s.len()>2048||s.chars().any(char::is_control)||!names.insert(key){return None;}
+        let _=val;env.push(s.to_owned());
+    }Some(env)
+}
+fn proxy_environment(l:&Lease)->Vec<String>{
+    vec![format!("UPSTREAM_HOST={}",l.container()),"UPSTREAM_PORT=8080".into(),format!("PROVIDER_BASE_URL=http://{}:8080/v1",l.container()),format!("MODEL_ID={MODEL_ID}"),"MODEL_LABEL=Local GGUF CPU".into(),"WORKSPACE_ROOT=/unmounted".into(),"EXECUTION_BACKEND=disabled".into(),"BROWSER_ENABLED=false".into(),format!("UI_PORT={}",l.profile.port),"LISTEN_PORT=8080".into(),format!("MODEL_CONTEXT_LIMIT={}",l.profile.context),format!("MODEL_OUTPUT_LIMIT={}",l.profile.context.min(4096))]
+}
+fn proxy_env_ok(v:&Value,l:&Lease)->bool{
+    let Some(a)=v["Config"]["Env"].as_array()else{return false;};
+    let required=proxy_environment(l);let mut present=std::collections::BTreeSet::new();
+    for value in a{let Some(s)=value.as_str()else{return false;};let Some((key,_))=s.split_once('=')else{return false;};
+        if !present.insert(key)||s.len()>2048||s.chars().any(char::is_control){return false;}
+        if !required.iter().any(|e|e==s)&&!matches!(key,"PATH"|"LANG"|"GPG_KEY"|"PYTHON_VERSION"|"PYTHON_SHA256"|"PYTHONDONTWRITEBYTECODE"){return false;}
+    }
+    required.iter().all(|e|a.iter().any(|v|v.as_str()==Some(e)))
+}
+fn owned_proxy(v:&Value,l:&Lease,connected:bool)->bool{
+    if l.ingress.is_none(){return false;}
+    owned_labels(v,l,true)&&v["Image"]==INGRESS_IMAGE&&v["Name"]==format!("/{}",l.proxy())
+        && v["Config"]["User"]=="65534:65534"&&v["Config"]["Entrypoint"]==json!(["python"])
+        && v["Config"]["Cmd"]==json!(["-I","-c",INGRESS_SOURCE])&&proxy_env_ok(v,l)
+        && v["Mounts"].as_array().is_some_and(|a|a.is_empty())
+        && v["HostConfig"]["ReadonlyRootfs"]==true&&v["HostConfig"]["Privileged"]==false
+        && v["HostConfig"]["CapDrop"]==json!(["ALL"])&&empty_array_or_null(&v["HostConfig"]["CapAdd"])
+        && empty_array_or_null(&v["HostConfig"]["Devices"])&&empty_array_or_null(&v["HostConfig"]["DeviceRequests"])
+        && v["HostConfig"]["SecurityOpt"]==json!(["no-new-privileges:true"])
+        && v["HostConfig"]["Memory"]==256*MIB&&v["HostConfig"]["MemorySwap"]==256*MIB
+        && v["HostConfig"]["NanoCpus"]==1_000_000_000u64&&v["HostConfig"]["PidsLimit"]==64
+        && v["HostConfig"]["NetworkMode"]==l.front()
+        && v["HostConfig"]["PortBindings"]==json!({"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":l.profile.port.to_string()}]})
+        && v["NetworkSettings"]["Networks"].as_object().is_some_and(|m|m.len()==if connected{2}else{1}&&m.contains_key(&l.front())&&(!connected||m.contains_key(&l.network())))
+}
+fn proxy_args(l:&Lease)->Result<Vec<String>,String>{
+    l.validate()?;if l.ingress.is_none(){return Err("Нет ingress lease".into());}
+    let mut a=args(&["create","--pull=never","--name",&l.proxy(),"--network",&l.front(),"--publish",&format!("127.0.0.1:{}:8080",l.profile.port),"--read-only","--user","65534:65534","--cap-drop","ALL","--security-opt","no-new-privileges:true","--pids-limit","64","--cpus","1","--memory","256m","--memory-swap","256m","--tmpfs","/tmp:rw,noexec,nosuid,size=16m","--log-driver","json-file","--log-opt","max-size=1m","--log-opt","max-file=1","--entrypoint","python"]);
+    for (k,v) in l.labels(){a.extend(args(&["--label",&format!("{k}={v}")]));}
+    for env in proxy_environment(l){a.extend(args(&["--env",&env]));}
+    a.extend(args(&[INGRESS_IMAGE,"-I","-c",INGRESS_SOURCE]));Ok(a)
+}
+fn owned_network(v:&Value,l:&Lease,front:bool)->bool{
+    hex(v["Id"].as_str().unwrap_or(""))&&v["Name"]==if front{l.front()}else{l.network()}
+        && owned_labels(v,l,false)&&v["Driver"]=="bridge"&&v["Internal"]==!front
+}
+fn list_id(d:&impl Docker,kind:&str,name:&str)->Result<Option<String>,String>{
+    let pattern=if kind=="container"{format!("name=^/{name}$")}else{format!("name=^{name}$")};
+    let mut a=args(&[kind,"ls","--no-trunc","--filter",&pattern,"--format","{{.ID}}"]);if kind=="container"{a.insert(2,"--all".into());}
+    let listed=d.call(&a)?;let ids:Vec<_>=listed.split_whitespace().collect();
+    if ids.len()>1||ids.iter().any(|id|!hex(id)){return Err("Неоднозначный список ресурсов GGUF".into());}Ok(ids.first().map(|s|s.to_string()))
+}
+fn checked_network(d:&impl Docker,l:&Lease,front:bool)->Result<Value,String>{
+    let name=if front{l.front()}else{l.network()};let v=inspect(d,"network",&name)?;
+    if !owned_network(&v,l,front){return Err("Сеть GGUF не соответствует lease".into());}Ok(v)
+}
+fn create_network(d:&impl Docker,l:&Lease,front:bool)->Result<String,String>{
+    let mut a=args(&["network","create","--driver","bridge"]);if !front{a.push("--internal".into());}
+    for(k,v)in l.labels(){a.extend(args(&["--label",&format!("{k}={v}")]));}a.push(if front{l.front()}else{l.network()});
+    let id=d.call(&a)?.trim().to_owned();if !hex(&id){return Err("Нет immutable ID созданной сети".into());}
+    let v=inspect(d,"network",&id)?;if v["Id"]!=id||!owned_network(&v,l,front){return Err("Созданная сеть изменилась".into());}Ok(id)
+}
+fn created_container(d:&impl Docker,l:&Lease,proxy:bool)->Result<String,String>{
+    let id=d.call(&if proxy{proxy_args(l)?}else{create_args(l)?})?.trim().to_owned();
+    if !hex(&id){return Err("Нет immutable ID созданного контейнера".into());}
+    let v=inspect(d,"container",&id)?;
+    if v["Id"]!=id||if proxy{!owned_proxy(&v,l,false)}else{!owned_container(&v,l)}{return Err("Созданный контейнер не прошёл ownership/изоляцию".into());}Ok(id)
+}
+fn verify_pair(d:&impl Docker,l:&Lease,model:&str,proxy:&str,running:bool)->Result<(),String>{
+    let m=inspect(d,"container",model)?;let p=inspect(d,"container",proxy)?;
+    if m["Id"]!=model||p["Id"]!=proxy||!owned_container(&m,l)||!owned_proxy(&p,l,true)||running&&(m["State"]["Running"]!=true||p["State"]["Running"]!=true){return Err("GGUF model/ingress изменились или завершились".into());}
+    if running&&p["NetworkSettings"]["Ports"]!=json!({"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":l.profile.port.to_string()}]}){return Err("Loopback-порт ingress фактически не опубликован; Ready не подтверждён".into());}
+    for front in [false,true]{let n=checked_network(d,l,front)?;let id=n["Id"].as_str().ok_or("Нет ID сети")?;
+        let name=if front{l.front()}else{l.network()};
+        if n["Containers"].as_object().is_none_or(|members|members.keys().any(|id|id!=proxy&&(!front&&id!=model||front))){return Err("В сети GGUF есть чужой участник".into());}
+        if p["NetworkSettings"]["Networks"][&name]["NetworkID"]!=id||!front&&m["NetworkSettings"]["Networks"][&name]["NetworkID"]!=id{return Err("Привязка сетей GGUF изменилась".into());}}
+    Ok(())
+}
+fn wait_pair(d:&impl Docker,l:&Lease,model:&str,proxy:&str,cancel:&AtomicBool)->Result<(),String>{
+    let began=Instant::now();while began.elapsed()<Duration::from_secs(180){
+        if cancel.load(Ordering::Relaxed){return Err("Ожидание GGUF отменено; lease сохранён".into());}
+        verify_pair(d,l,model,proxy,true)?;
+        if live_ready(&l.profile){verify_pair(d,l,model,proxy,true)?;return Ok(());}
+        thread::sleep(Duration::from_millis(250));
+    }Err("Модель/ingress не стали готовы за 180 секунд; совместимость не подтверждена".into())
+}
+fn activate_pair(d:&impl Docker,prepared:&Prepared,l:&Lease,cancel:&AtomicBool)->Result<(),String>{
+    activation_cancelled(cancel)?;let internal=create_network(d,l,false)?;
+    activation_cancelled(cancel)?;create_network(d,l,true)?;
+    prepared.revalidate()?;activation_cancelled(cancel)?;let model=created_container(d,l,false)?;
+    activation_cancelled(cancel)?;let proxy=created_container(d,l,true)?;
+    activation_cancelled(cancel)?;d.call(&args(&["network","connect",&internal,&proxy]))?;
+    activation_cancelled(cancel)?;verify_pair(d,l,&model,&proxy,false)?;
+    prepared.revalidate()?;
+    activation_cancelled(cancel)?;d.call(&args(&["start",&model]))?;
+    activation_cancelled(cancel)?;d.call(&args(&["start",&proxy]))?;
+    wait_pair(d,l,&model,&proxy,cancel)
+}
+fn activation_cancelled(cancel:&AtomicBool)->Result<(),String>{
+    if cancel.load(Ordering::Relaxed){Err("Активация отменена; собственные ресурсы сохранены в lease".into())}else{Ok(())}
+}
+fn pair_ids(d:&impl Docker,l:&Lease)->Result<Option<(String,String)>,String>{
+    let m=list_id(d,"container",&l.container())?;let p=list_id(d,"container",&l.proxy())?;
+    match (m,p){(None,None)=>Ok(None),(Some(m),Some(p))=>Ok(Some((m,p))),_=>Err("GGUF capsule создана частично; проверьте lease и выполните явную очистку".into())}
+}
+fn status_pair(d:&impl Docker,l:&Lease)->Result<Status,String>{
+    let plan=plan(&l.profile)?;
+    let state=if let Some((m,p))=pair_ids(d,l)?{
+        verify_pair(d,l,&m,&p,false)?;
+        let model=inspect(d,"container",&m)?;let proxy=inspect(d,"container",&p)?;
+        if model["State"]["Running"]==true&&proxy["State"]["Running"]==true{
+            if live_ready(&l.profile){verify_pair(d,l,&m,&p,true)?;RuntimeState::Ready}else{RuntimeState::Running}
+        }else if model["State"]["Status"]=="created"||proxy["State"]["Status"]=="created"{RuntimeState::Created}else{RuntimeState::Stopped}
+    }else{RuntimeState::Missing};
+    Ok(Status{state,endpoint:plan.endpoint,notice:plan.notice})
+}
+fn resume_pair(d:&impl Docker,l:Lease,cancel:&AtomicBool)->Result<Started,StartError>{
+    let recover=||->Result<Prepared,String>{
+        l.validate()?;l.profile.file.reinspect()?;
+        let (m,p)=pair_ids(d,&l)?.ok_or("Сохранённая GGUF capsule отсутствует; автоматическое создание запрещено")?;
+        verify_pair(d,&l,&m,&p,false)?;
+        let model=inspect(d,"container",&m)?;let proxy=inspect(d,"container",&p)?;
+        let model_running=model["State"]["Running"]==true;let proxy_running=proxy["State"]["Running"]==true;
+        let prepared=if model_running{
+            let file=hold(Path::new(&l.profile.file.selection.path))?;let identity=identity(&file)?;
+            let prepared=Prepared{profile:l.profile.clone(),plan:plan(&l.profile)?,file,identity,sha256:l.model_sha256.clone()};prepared.revalidate()?;prepared
+        }else{
+            let prepared=prepare(l.profile.clone(),cancel,|_,_|{})?;
+            if prepared.sha256()!=l.model_sha256(){return Err("GGUF SHA изменился; восстановление запрещено".into());}
+            preflight_except(d,&l.profile,&[m.clone(),p.clone()])?;prepared
+        };
+        if cancel.load(Ordering::Relaxed){return Err("Восстановление GGUF отменено".into());}
+        if !model_running{verify_pair(d,&l,&m,&p,false)?;prepared.revalidate()?;activation_cancelled(cancel)?;d.call(&args(&["start",&m]))?;}
+        if !proxy_running{verify_pair(d,&l,&m,&p,false)?;activation_cancelled(cancel)?;d.call(&args(&["start",&p]))?;}
+        wait_pair(d,&l,&m,&p,cancel)?;prepared.revalidate()?;Ok(prepared)
+    };
+    let prepared=recover().map_err(|message|StartError{message,lease:Some(l.clone())})?;
+    Ok(Started{lease:l,endpoint:prepared.plan.endpoint,notice:prepared.plan.notice,_file:prepared.file})
+}
+fn teardown_pair(d:&impl Docker,l:&Lease)->Result<(),String>{
+    // List every leased name successfully before interpreting absence or changing anything.
+    let model=list_id(d,"container",&l.container())?;let proxy=list_id(d,"container",&l.proxy())?;
+    let internal=list_id(d,"network",&l.network())?;let front=list_id(d,"network",&l.front())?;
+    let mut models=Vec::new();let mut model_details=None;let mut proxy_details=None;
+    if let Some(id)=&model{let v=inspect(d,"container",id)?;
+        if v["Id"]!=*id||!owned_container(&v,l)||internal.is_none(){return Err("Model ownership/сеть не подтверждены; очистка запрещена".into());}models.push(id.clone());model_details=Some(v);}
+    if let Some(id)=&proxy{let v=inspect(d,"container",id)?;
+        if v["Id"]!=*id||!(owned_proxy(&v,l,true)||owned_proxy(&v,l,false))||front.is_none()||internal.is_none(){return Err("Ingress ownership/сети не подтверждены; очистка запрещена".into());}models.push(id.clone());proxy_details=Some(v);}
+    for (id,is_front) in [(&internal,false),(&front,true)]{
+        if let Some(id)=id{let v=inspect(d,"network",id)?;
+            if v["Id"]!=*id||!owned_network(&v,l,is_front)||v["Containers"].as_object().is_none_or(|m|m.keys().any(|id|!models.contains(id))){return Err("Сеть содержит чужие ресурсы или не принадлежит lease".into());}
+            let name=if is_front{l.front()}else{l.network()};
+            if !is_front&&model_details.as_ref().is_some_and(|m:&Value|m["NetworkSettings"]["Networks"][&name]["NetworkID"]!=*id)
+                ||proxy_details.as_ref().is_some_and(|p:&Value|p["NetworkSettings"]["Networks"].get(&name).is_some_and(|n|n["NetworkID"]!=*id)){return Err("Привязка сети контейнера не совпадает с lease; очистка запрещена".into());}
+        }
+    }
+    // Reverse construction order. Every operation uses a revalidated immutable ID.
+    for (id,is_proxy) in [(&proxy,true),(&model,false)]{
+        if let Some(id)=id{
+            let matches=|v:&Value|v["Id"]==*id&&if is_proxy{owned_proxy(v,l,true)||owned_proxy(v,l,false)}else{owned_container(v,l)};
+            let v=inspect(d,"container",id)?;if !matches(&v){return Err("Контейнер изменился перед остановкой".into());}
+            if v["State"]["Running"]==true{d.call(&args(&["stop","--time","5",id]))?;}
+            let v=inspect(d,"container",id)?;if !matches(&v)||v["State"]["Running"]==true{return Err("Контейнер не остановлен или изменился; удаление запрещено".into());}
+            d.call(&args(&["rm",id]))?;
+        }
+    }
+    for (id,is_front) in [(&front,true),(&internal,false)]{
+        if let Some(id)=id{let v=inspect(d,"network",id)?;
+            if v["Id"]!=*id||!owned_network(&v,l,is_front)||v["Containers"].as_object().is_none_or(|m|!m.is_empty()){return Err("Сеть изменилась или непуста; удаление запрещено".into());}
+            d.call(&args(&["network","rm",id]))?;}
+    }Ok(())
 }
 pub struct Started {pub lease:Lease,pub endpoint:String,pub notice:String,_file:File}
 #[derive(Debug)] pub struct StartError {pub message:String,pub lease:Option<Lease>}
@@ -265,34 +485,12 @@ pub fn start_with_journal(prepared:Prepared,cancel:&AtomicBool,journal:impl FnMu
 }
 fn start_using(d:&impl Docker,prepared:Prepared,cancel:&AtomicBool,mut journal:impl FnMut(&Lease)->Result<(),String>)->Result<Started,StartError>{
     let p=&prepared.profile;
-    let initial=||->Result<(),String>{prepared.revalidate()?;preflight(d,p)?;if cancel.load(Ordering::Relaxed){return Err("Активация GGUF отменена".into());}Ok(())};
+    let initial=||->Result<(),String>{prepared.revalidate()?;preflight(d,p)?;if !ingress_image_ok(&inspect(d,"image",INGRESS_IMAGE)?){return Err("Проверенный локальный ingress-образ недоступен; установка не выполняется".into());}if cancel.load(Ordering::Relaxed){return Err("Активация GGUF отменена".into());}Ok(())};
     initial().map_err(|message|StartError{message,lease:None})?;
-    let lease=Lease{profile:p.clone(),nonce:format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple()),profile_hash:profile_hash(p).map_err(|message|StartError{message,lease:None})?,model_sha256:prepared.sha256.clone()};
+    let lease=Lease{profile:p.clone(),nonce:format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple()),profile_hash:profile_hash(p).map_err(|message|StartError{message,lease:None})?,model_sha256:prepared.sha256.clone(),ingress:Some(IngressSpec{version:1,image:INGRESS_IMAGE.into(),source_sha256:ingress_hash()})};
     journal(&lease).map_err(|_|StartError{message:"Lease GGUF не сохранён; создание и запуск не выполнялись".into(),lease:None})?;
     if cancel.load(Ordering::Relaxed){return Err(StartError{message:"Активация отменена после сохранения lease; ресурсы не создавались".into(),lease:Some(lease)});}
-    let activate=||->Result<(),String>{
-        let mut network=args(&["network","create","--driver","bridge","--internal"]);
-        for (k,v) in lease.labels(){network.extend(args(&["--label",&format!("{k}={v}")]));}network.push(lease.network());d.call(&network)?;
-        let created_network=inspect(d,"network",&lease.network())?;
-        if !owned_labels(&created_network,&lease,false)||created_network["Internal"]!=true||created_network["Driver"]!="bridge" {return Err("Сеть GGUF не прошла проверку изоляции/владения".into());}
-        prepared.revalidate()?;d.call(&create_args(&lease)?)?;
-        let created=inspect(d,"container",&lease.container())?;
-        let created_id=created["Id"].as_str().filter(|id|hex(id)).ok_or("Нет immutable ID контейнера")?;
-        if !owned_container(&created,&lease){return Err("Созданный контейнер не прошёл проверку владения/монтажа".into());}
-        prepared.revalidate()?;if cancel.load(Ordering::Relaxed){return Err("Активация GGUF отменена; собственный lease сохранён для очистки".into());}
-        d.call(&args(&["start",created_id]))?;
-        let client=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(2)).build().map_err(|_|"Нет HTTP-клиента readiness")?;
-        let began=Instant::now();
-        while began.elapsed()<Duration::from_secs(180){
-            if cancel.load(Ordering::Relaxed){return Err("Ожидание GGUF отменено; проверьте и остановите только его lease".into());}
-            if let Ok(response)=client.get(format!("http://127.0.0.1:{}/health",p.port)).send(){if response.status().is_success(){
-                if let Ok(response)=client.get(format!("http://127.0.0.1:{}/v1/models",p.port)).send(){if response.status().is_success(){let mut raw=Vec::new();if response.take(65537).read_to_end(&mut raw).is_ok()&&raw.len()<=65536 {if let Ok(v)=serde_json::from_slice::<Value>(&raw){if v["data"].as_array().is_some_and(|models|models.iter().any(|m|m["id"]==MODEL_ID)){let actual=inspect(d,"container",created_id)?;if actual["Id"]!=created_id||!owned_container(&actual,&lease)||actual["State"]["Running"]!=true{return Err("Ownership/running GGUF изменился перед readiness".into());}return Ok(());}}}}}
-            }}
-            let v=inspect(d,"container",created_id)?;if v["Id"]!=created_id||!owned_container(&v,&lease){return Err("Контейнер GGUF изменился во время readiness".into());}
-            if v["State"]["Running"]!=true{return Err("CPU runtime завершился: возможны неподдерживаемая архитектура/квантизация GGUF или недостаток памяти. Совместимость не подтверждена.".into());}
-            thread::sleep(Duration::from_millis(250));
-        }Err("Модель не стала готова за 180 секунд. CPU может быть медленным; совместимость и загрузка не подтверждены.".into())
-    };
+    let activate=||->Result<(),String>{activate_pair(d,&prepared,&lease,cancel)};
     activate().map_err(|message|StartError{message,lease:Some(lease.clone())})?;
     Ok(Started{lease,endpoint:prepared.plan.endpoint,notice:prepared.plan.notice,_file:prepared.file})
 }
@@ -301,6 +499,7 @@ pub fn resume_existing(lease:Lease,cancel:&AtomicBool)->Result<Started,StartErro
     resume_using(&LocalDocker,lease,cancel)
 }
 fn resume_using(d:&impl Docker,lease:Lease,cancel:&AtomicBool)->Result<Started,StartError>{
+    if lease.ingress.is_some(){return resume_pair(d,lease,cancel);}
     let recover=||->Result<Prepared,String>{
         lease.validate()?;
         lease.profile.file.reinspect()?;
@@ -351,6 +550,7 @@ pub struct Status {pub state:RuntimeState,pub endpoint:String,pub notice:String}
 /// rehash weights after a GUI restart and does not certify model behaviour.
 pub fn status(lease:&Lease)->Result<Status,String>{
     lease.validate()?;lease.profile.file.reinspect()?;let d=LocalDocker;
+    if lease.ingress.is_some(){return status_pair(&d,lease);}
     let listed=d.call(&args(&["container","ls","--all","--no-trunc","--filter",&format!("name=^/{}$",lease.container()),"--format","{{.ID}}"] ))?;
     let ids:Vec<_>=listed.split_whitespace().collect();
     if ids.len()>1||ids.iter().any(|id|!hex(id)){return Err("Неоднозначный статус собственного GGUF".into());}
@@ -377,6 +577,7 @@ pub fn stop(lease:&Lease)->Result<(),String>{teardown(lease)}
 pub fn teardown(lease:&Lease)->Result<(),String>{teardown_with(&LocalDocker,lease)}
 fn teardown_with(d:&impl Docker,lease:&Lease)->Result<(),String>{
     lease.validate()?;
+    if lease.ingress.is_some(){return teardown_pair(d,lease);}
     let listed=d.call(&args(&["container","ls","--all","--no-trunc","--filter",&format!("name=^/{}$",lease.container()),"--format","{{.ID}}"] ))?;
     let ids:Vec<_>=listed.split_whitespace().collect();
     if ids.len()>1||ids.iter().any(|id|!hex(id)){return Err("Неоднозначный контейнер lease; очистка запрещена".into());}
@@ -425,11 +626,27 @@ mod tests {
         let p=t.0.join("model with spaces.gguf");fs::write(&p,fixture()).unwrap();
         Profile{version:1,confirmed:true,file:LocalFileProfile::from_path(&p).unwrap(),adapter:AdapterApproval{image_id:format!("sha256:{}","a".repeat(64)),recipe_sha256:recipe_sha256(),runtime_archive_sha256:RUNTIME_ARCHIVE_SHA256.into()},instance_id:"b".repeat(32),port:18897,cpus:2,memory_mib:1024,context:2048,large_model_confirmed:false,current_engine:None}
     }
-    fn lease(p:Profile)->Lease{let hash=profile_hash(&p).unwrap();Lease{profile:p,nonce:"c".repeat(64),profile_hash:hash,model_sha256:"d".repeat(64)}}
+    fn lease(p:Profile)->Lease{let hash=profile_hash(&p).unwrap();Lease{profile:p,nonce:"c".repeat(64),profile_hash:hash,model_sha256:"d".repeat(64),ingress:None}}
     fn labels(l:&Lease)->Value{Value::Object(l.labels().into_iter().map(|(k,v)|(k,json!(v))).collect())}
     fn image(p:&Profile)->Value{json!({"Id":p.adapter.image_id,"Os":"linux","Architecture":"amd64","Config":{"User":"65534:65534","Entrypoint":["/opt/llama/llama-server"],"Volumes":null}})}
     fn container(l:&Lease,running:bool)->Value{json!({"Id":"e".repeat(64),"Image":l.profile.adapter.image_id,"Name":format!("/{}",l.container()),"Config":{"User":"65534:65534","Entrypoint":["/opt/llama/llama-server"],"Labels":labels(l)},"State":{"Running":running},"Mounts":[{"Type":"bind","Source":l.profile.file.selection.path,"Destination":"/models/model.gguf","RW":false}],"HostConfig":{"ReadonlyRootfs":true,"Privileged":false,"CapDrop":["ALL"],"CapAdd":null,"Devices":null,"DeviceRequests":null,"SecurityOpt":["no-new-privileges:true"],"Memory":u64::from(l.profile.memory_mib)*MIB,"MemorySwap":u64::from(l.profile.memory_mib)*MIB,"PidsLimit":128,"NanoCpus":u64::from(l.profile.cpus)*1_000_000_000,"NetworkMode":l.network(),"PortBindings":{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":l.profile.port.to_string()}]}}})}
     fn network(l:&Lease,empty:bool)->Value{json!({"Id":"f".repeat(64),"Name":l.network(),"Labels":labels(l),"Internal":true,"Driver":"bridge","Containers":if empty{json!({})}else{json!({"e".repeat(64):{}})}})}
+    fn proxy_image()->Value{json!({"Id":INGRESS_IMAGE,"Os":"linux","Architecture":"amd64","Config":{"User":"65534:65534","Entrypoint":null,"Cmd":["python","-I","/app/proxy_v2.py"],"Env":["PATH=/usr/local/bin:/usr/bin","PYTHONDONTWRITEBYTECODE=1"],"Volumes":null}})}
+    fn paired(p:Profile)->Lease{let mut l=lease(p);l.ingress=Some(IngressSpec{version:1,image:INGRESS_IMAGE.into(),source_sha256:ingress_hash()});l}
+    fn paired_model(l:&Lease,running:bool)->Value{
+        let mut v=container(l,running);v["HostConfig"]["PortBindings"]=json!({});v["Config"]["Cmd"]=json!(model_args(&l.profile));
+        v["NetworkSettings"]=json!({"Ports":{},"Networks":{l.network():{"NetworkID":"f".repeat(64)}}});v
+    }
+    fn paired_network(l:&Lease,front:bool,empty:bool)->Value{
+        let mut v=network(l,true);v["Id"]=json!(if front{"1".repeat(64)}else{"f".repeat(64)});v["Name"]=json!(if front{l.front()}else{l.network()});v["Internal"]=json!(!front);
+        if !empty{v["Containers"]=if front{json!({"2".repeat(64):{}})}else{json!({"e".repeat(64):{},"2".repeat(64):{}})};}v
+    }
+    fn paired_proxy(l:&Lease,running:bool,connected:bool)->Value{
+        let mut v=container(l,running);v["Id"]=json!("2".repeat(64));v["Image"]=json!(INGRESS_IMAGE);v["Name"]=json!(format!("/{}",l.proxy()));v["Mounts"]=json!([]);
+        v["Config"]["Entrypoint"]=json!(["python"]);v["Config"]["Cmd"]=json!(["-I","-c",INGRESS_SOURCE]);v["Config"]["Env"]=json!(proxy_environment(l));
+        v["HostConfig"]["Memory"]=json!(256*MIB);v["HostConfig"]["MemorySwap"]=json!(256*MIB);v["HostConfig"]["NanoCpus"]=json!(1_000_000_000u64);v["HostConfig"]["PidsLimit"]=json!(64);v["HostConfig"]["NetworkMode"]=json!(l.front());
+        v["NetworkSettings"]=json!({"Ports":if running{json!({"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":l.profile.port.to_string()}]})}else{json!({})},"Networks":{l.front():{"NetworkID":"1".repeat(64)}}});if connected{v["NetworkSettings"]["Networks"][l.network()]=json!({"NetworkID":"f".repeat(64)});}v
+    }
     struct Mock{replies:RefCell<VecDeque<String>>,calls:RefCell<Vec<Vec<String>>>}
     impl Mock{fn new(replies:Vec<String>)->Self{Self{replies:RefCell::new(replies.into()),calls:RefCell::new(Vec::new())}}}
     impl Docker for Mock{fn call(&self,a:&[String])->Result<String,String>{self.calls.borrow_mut().push(a.to_vec());self.replies.borrow_mut().pop_front().ok_or("unexpected Docker call".into())}}
@@ -496,15 +713,15 @@ mod tests {
 
     #[test]fn journal_failure_and_cancellation_cannot_create_resources(){
         let t=Temp::new();let p=profile(&t);let prepared=prepare(p.clone(),&AtomicBool::new(false),|_,_|{}).unwrap();
-        let d=Mock::new(vec![inspected(image(&p)),(8*1024*MIB).to_string(),String::new()]);
+        let d=Mock::new(vec![inspected(image(&p)),(8*1024*MIB).to_string(),String::new(),inspected(proxy_image())]);
         let error=start_using(&d,prepared,&AtomicBool::new(false),|lease|{assert!(lease.matches_profile(&p));Err("disk full".into())}).err().unwrap();
-        assert!(error.lease.is_none());assert_eq!(d.calls.borrow().len(),3);
+        assert!(error.lease.is_none());assert_eq!(d.calls.borrow().len(),4);
         assert!(d.calls.borrow().iter().all(|a|matches!(a[0].as_str(),"image"|"info"|"ps")));
         let prepared=prepare(p.clone(),&AtomicBool::new(false),|_,_|{}).unwrap();let cancel=AtomicBool::new(false);
-        let d=Mock::new(vec![inspected(image(&p)),(8*1024*MIB).to_string(),String::new()]);
-        let error=start_using(&d,prepared,&cancel,|_|{assert_eq!(d.calls.borrow().len(),3);cancel.store(true,Ordering::Relaxed);Ok(())}).err().unwrap();
-        assert!(error.lease.is_some());assert_eq!(d.calls.borrow().len(),3);
-        let empty=Mock::new(vec![String::new(),String::new()]);teardown_with(&empty,error.lease.as_ref().unwrap()).unwrap();assert_eq!(empty.calls.borrow().len(),2);
+        let d=Mock::new(vec![inspected(image(&p)),(8*1024*MIB).to_string(),String::new(),inspected(proxy_image())]);
+        let error=start_using(&d,prepared,&cancel,|_|{assert_eq!(d.calls.borrow().len(),4);cancel.store(true,Ordering::Relaxed);Ok(())}).err().unwrap();
+        assert!(error.lease.is_some());assert_eq!(d.calls.borrow().len(),4);
+        let empty=Mock::new(vec![String::new(),String::new(),String::new(),String::new()]);teardown_with(&empty,error.lease.as_ref().unwrap()).unwrap();assert_eq!(empty.calls.borrow().len(),4);
     }
     #[test]fn recovery_missing_or_changed_file_never_creates_or_starts(){
         let t=Temp::new();let p=profile(&t);let prepared=prepare(p.clone(),&AtomicBool::new(false),|_,_|{}).unwrap();let mut l=lease(p);l.model_sha256=prepared.sha256().into();drop(prepared);
@@ -514,10 +731,10 @@ mod tests {
 
     #[test]fn persisted_journal_precedes_first_mutation_and_stopped_recovery_rehashes(){
         let t=Temp::new();let p=profile(&t);let prepared=prepare(p.clone(),&AtomicBool::new(false),|_,_|{}).unwrap();
-        let d=Mock::new(vec![inspected(image(&p)),(8*1024*MIB).to_string(),String::new()]);
+        let d=Mock::new(vec![inspected(image(&p)),(8*1024*MIB).to_string(),String::new(),inspected(proxy_image())]);
         let persisted=std::cell::Cell::new(false);
-        let error=start_using(&d,prepared,&AtomicBool::new(false),|_|{assert_eq!(d.calls.borrow().len(),3);persisted.set(true);Ok(())}).err().unwrap();
-        assert!(persisted.get());assert!(error.lease.is_some());assert_eq!(d.calls.borrow()[3][..2],["network","create"]);
+        let error=start_using(&d,prepared,&AtomicBool::new(false),|_|{assert_eq!(d.calls.borrow().len(),4);persisted.set(true);Ok(())}).err().unwrap();
+        assert!(persisted.get());assert!(error.lease.is_some());assert_eq!(d.calls.borrow()[4][..2],["network","create"]);
         let l=lease(p);let d=Mock::new(vec!["e".repeat(64),inspected(container(&l,false)),inspected(network(&l,false))]);
         assert!(resume_using(&d,l,&AtomicBool::new(false)).err().unwrap().message.contains("SHA"));
         assert!(d.calls.borrow().iter().all(|a|!matches!(a[0].as_str(),"start"|"create")));
@@ -537,6 +754,73 @@ mod tests {
         assert_ne!(Some(native.clone()),windows_mount_path("/run/desktop/mnt/host/e/models/my model.gguf"));
         assert_ne!(Some(native.clone()),windows_mount_path("/run/desktop/mnt/host/d/models/my model.gguf.sibling"));
         for path in ["/run/desktop/mnt/host/dd/models/m.gguf","/run/desktop/mnt/host/d//m.gguf","/run/desktop/mnt/host/d/a/../m.gguf","/run/desktop/mnt/host/d/./m.gguf","/run/desktop/mnt/host/d/m.gguf:ads",r"\\server\share\m.gguf",r"\\?\UNC\server\m.gguf","/run/desktop/mnt/host/d/models/m.gguf."]{assert!(windows_mount_path(path).is_none(),"{path}");}
+    }
+
+    #[test]fn ingress_lease_is_durable_and_legacy_lease_still_loads(){
+        let t=Temp::new();let l=paired(profile(&t));let serialized=serde_json::to_value(&l).unwrap();
+        assert_eq!(serialized["ingress"]["image"],INGRESS_IMAGE);assert_eq!(serialized["ingress"]["source_sha256"],ingress_hash());
+        let loaded:Lease=serde_json::from_value(serialized.clone()).unwrap();loaded.validate().unwrap();
+        let mut changed=serialized.clone();changed["ingress"]["source_sha256"]=json!("0".repeat(64));assert!(serde_json::from_value::<Lease>(changed).unwrap().validate().is_err());
+        let mut old=serialized;old.as_object_mut().unwrap().remove("ingress");let old:Lease=serde_json::from_value(old).unwrap();assert!(old.ingress.is_none());old.validate().unwrap();
+    }
+    #[test]fn model_is_internal_only_and_ingress_argv_has_no_mounts_keys_or_arbitrary_code(){
+        let t=Temp::new();let l=paired(profile(&t));let m=create_args(&l).unwrap();let p=proxy_args(&l).unwrap();
+        assert!(!m.iter().any(|a|a=="--publish"));assert_eq!(m.iter().filter(|a|a.as_str()=="--mount").count(),1);
+        assert!(p.windows(2).any(|a|a==["--network",l.front().as_str()]));assert!(p.iter().any(|a|a=="127.0.0.1:18897:8080"));
+        assert_eq!(p.last().unwrap(),INGRESS_SOURCE);
+        for forbidden in ["--mount","--volume","-v","--env-file","--privileged","--gpus","--device","--network=host","--restart"]{assert!(!p.iter().any(|a|a==forbidden));}
+        for env in proxy_environment(&l){assert!(!env.contains("KEY"));assert!(!env.contains("TOKEN"));}
+        assert!(ingress_image_ok(&proxy_image()));let mut bad=proxy_image();bad["Config"]["Env"].as_array_mut().unwrap().push(json!("PROVIDER_API_KEY=secret"));assert!(!ingress_image_ok(&bad));
+    }
+    #[test]fn ingress_rejects_modified_guard_env_networks_and_host_binds(){
+        let t=Temp::new();let l=paired(profile(&t));let p=paired_proxy(&l,true,true);assert!(owned_proxy(&p,&l,true));assert!(owned_container(&paired_model(&l,true),&l));
+        for(pointer,value)in[("/Config/Cmd",json!(["-I","/app/proxy_v2.py"])),("/Mounts",json!([{"Source":"/private"}])),("/HostConfig/PortBindings/8080~1tcp/0/HostIp",json!("0.0.0.0")),("/Config/Env",json!(["PROVIDER_API_KEY=secret"])),("/HostConfig/NetworkMode",json!("bridge"))]{let mut v=p.clone();*v.pointer_mut(pointer).unwrap()=value;assert!(!owned_proxy(&v,&l,true),"{pointer}");}
+        let mut m=paired_model(&l,true);m["HostConfig"]["PortBindings"]=json!({"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"9"}]});assert!(!owned_container(&m,&l));
+        let mut p=p;p["NetworkSettings"]["Networks"]["other"]=json!({});assert!(!owned_proxy(&p,&l,true));
+    }
+    #[test]fn capsule_cleanup_absence_partial_ownership_and_inspect_errors_fail_closed(){
+        let t=Temp::new();let l=paired(profile(&t));
+        for _ in 0..2{let d=Mock::new(vec![String::new();4]);teardown_with(&d,&l).unwrap();assert_eq!(d.calls.borrow().len(),4);}
+        let d=Mock::new(vec![String::new();3]);assert!(teardown_with(&d,&l).is_err());
+        let d=Mock::new(vec!["e".repeat(64),String::new(),String::new(),String::new(),inspected(paired_model(&l,false))]);assert!(teardown_with(&d,&l).is_err());assert!(d.calls.borrow().iter().all(|a|a[0]!="rm"&&a[0]!="stop"));
+        let mut foreign=paired_proxy(&l,false,true);foreign["Config"]["Labels"]["com.mintcandy.gguf.lease"]=json!("foreign");
+        let d=Mock::new(vec!["e".repeat(64),"2".repeat(64),"f".repeat(64),"1".repeat(64),inspected(paired_model(&l,false)),inspected(foreign)]);assert!(teardown_with(&d,&l).is_err());assert!(d.calls.borrow().iter().all(|a|a[0]!="rm"&&a[0]!="stop"));
+    }
+    #[test]fn capsule_cleanup_is_reverse_order_by_immutable_ids(){
+        let t=Temp::new();let l=paired(profile(&t));let m=paired_model(&l,true);let p=paired_proxy(&l,true,true);
+        let d=Mock::new(vec!["e".repeat(64),"2".repeat(64),"f".repeat(64),"1".repeat(64),inspected(m.clone()),inspected(p.clone()),inspected(paired_network(&l,false,false)),inspected(paired_network(&l,true,false)),
+            inspected(p),String::new(),inspected(paired_proxy(&l,false,true)),String::new(),inspected(m),String::new(),inspected(paired_model(&l,false)),String::new(),inspected(paired_network(&l,true,true)),String::new(),inspected(paired_network(&l,false,true)),String::new()]);
+        teardown_with(&d,&l).unwrap();let calls=d.calls.borrow();let destructive:Vec<_>=calls.iter().filter(|a|a[0]=="stop"||a[0]=="rm"||a[0]=="network"&&a.get(1).is_some_and(|s|s=="rm")).collect();
+        assert_eq!(destructive.len(),6);for(call,id)in destructive.iter().zip(["2","2","e","e","1","f"]){assert_eq!(call.last().unwrap(),&id.repeat(64));assert!(!call.contains(&"--force".into()));}
+    }
+    #[test]fn pair_recovery_never_creates_and_network_identity_is_checked(){
+        let t=Temp::new();let l=paired(profile(&t));let d=Mock::new(vec![String::new(),String::new()]);assert!(resume_using(&d,l.clone(),&AtomicBool::new(false)).is_err());assert_eq!(d.calls.borrow().len(),2);
+        let mut bad=paired_network(&l,false,false);bad["Id"]=json!("0".repeat(64));
+        let d=Mock::new(vec![inspected(paired_model(&l,true)),inspected(paired_proxy(&l,true,true)),inspected(bad)]);assert!(verify_pair(&d,&l,&"e".repeat(64),&"2".repeat(64),true).is_err());
+        let mut unpublished=paired_proxy(&l,true,true);unpublished["NetworkSettings"]["Ports"]=json!({});
+        let d=Mock::new(vec![inspected(paired_model(&l,true)),inspected(unpublished)]);assert!(verify_pair(&d,&l,&"e".repeat(64),&"2".repeat(64),true).unwrap_err().contains("не опубликован"));
+    }
+    #[test]fn all_four_resources_are_journaled_before_create_and_cancelled_pair_never_starts(){
+        struct CancelConnect<'a>{mock:Mock,cancel:&'a AtomicBool}
+        impl Docker for CancelConnect<'_>{fn call(&self,a:&[String])->Result<String,String>{let r=self.mock.call(a);if a.get(0).is_some_and(|s|s=="network")&&a.get(1).is_some_and(|s|s=="connect"){self.cancel.store(true,Ordering::Relaxed);}r}}
+        let t=Temp::new();let p=profile(&t);let prepared=prepare(p.clone(),&AtomicBool::new(false),|_,_|{}).unwrap();
+        // The journal receives a random lease; configure exact simulated inspect replies there.
+        let cancel=AtomicBool::new(false);let d=CancelConnect{mock:Mock::new(vec![inspected(image(&p)),(8*1024*MIB).to_string(),String::new(),inspected(proxy_image())]),cancel:&cancel};
+        let persisted=std::cell::Cell::new(false);
+        let result=start_using(&d,prepared,&cancel,|l|{
+            assert_eq!(d.mock.calls.borrow().len(),4);assert!(l.ingress.is_some());l.validate().unwrap();
+            let names=[l.container(),l.proxy(),l.network(),l.front()];assert!(names.iter().all(|n|!n.is_empty()));persisted.set(true);
+            d.mock.replies.borrow_mut().extend(["f".repeat(64),inspected(paired_network(l,false,true)),"1".repeat(64),inspected(paired_network(l,true,true)),"e".repeat(64),inspected(paired_model(l,false)),"2".repeat(64),inspected(paired_proxy(l,false,false)),String::new(),inspected(paired_model(l,false)),inspected(paired_proxy(l,false,true)),inspected(paired_network(l,false,true)),inspected(paired_network(l,true,true))]);Ok(())
+        });
+        assert!(persisted.get());assert!(result.err().unwrap().lease.is_some());
+        let calls=d.mock.calls.borrow();assert_eq!(calls[4][..2],["network","create"]);assert!(calls[4].contains(&"--internal".into()));assert!(!calls[6].contains(&"--internal".into()));
+        assert!(calls.iter().all(|a|a[0]!="start"));assert_eq!(calls.iter().filter(|a|a[0]=="create").count(),2);
+    }
+    #[test]fn partial_network_only_capsule_can_be_cleaned_but_replaced_network_cannot(){
+        let t=Temp::new();let l=paired(profile(&t));
+        let d=Mock::new(vec![String::new(),String::new(),"f".repeat(64),String::new(),inspected(paired_network(&l,false,true)),inspected(paired_network(&l,false,true)),String::new()]);teardown_with(&d,&l).unwrap();assert_eq!(d.calls.borrow().last().unwrap(),&args(&["network","rm",&"f".repeat(64)]));
+        let mut bad=paired_network(&l,false,true);bad["Labels"]["com.mintcandy.gguf.lease"]=json!("other");
+        let d=Mock::new(vec![String::new(),String::new(),"f".repeat(64),String::new(),inspected(bad)]);assert!(teardown_with(&d,&l).is_err());assert!(d.calls.borrow().iter().all(|a|a.get(1).is_none_or(|s|s!="rm")));
     }
 
 }

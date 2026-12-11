@@ -42,8 +42,8 @@
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "c36237335a64bac6764cc207fdcaac9e8f0b55a75a04630166bfb8bd556ca811",
-      "bytes": 25734
+      "sha256": "e9cfbc213a3e5153e89c14152181e4dca18d3e38c07274dbbad0d0c5195d1bfc",
+      "bytes": 30467
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -137,13 +137,13 @@
     },
     {
       "path": "native/src/api.rs",
-      "sha256": "e73854a02e9e8c71178102bc34cbdf6e42373d48270ccc169062e330e067d9b7",
-      "bytes": 336338
+      "sha256": "8c7f2b33c777123631b96a942bc4c18cd89b645007362e253e841ba9cbbd1cb4",
+      "bytes": 343607
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "24ba5baab698de4ff3d2b757af2f91f1fdeb47349c28a856b4cf6b219cdb1b7e",
-      "bytes": 245183
+      "sha256": "29cabdcd5b1ff6a71359ad3f3d95841f3ad493beec0040fad117069bb8f3ee0a",
+      "bytes": 246117
     },
     {
       "path": "native/src/boundary.rs",
@@ -177,8 +177,8 @@
     },
     {
       "path": "native/src/gguf_runtime.rs",
-      "sha256": "532fd141b9660b70c013d34e424a4588bfd742de7453d1ce4ffd77c478dea084",
-      "bytes": 51787
+      "sha256": "5ddd6c05e7de56deb1072f0a7ec90b1b58aa262f7cea5c0bbd08de5cf756c766",
+      "bytes": 77706
     },
     {
       "path": "native/src/gguf_setup.rs",
@@ -337,8 +337,8 @@
     },
     {
       "path": "src/browser_service.py",
-      "sha256": "6458dc2e2560f3cc70af2a4db15ff5ea14cb88133828f24ace0edb9e02786c23",
-      "bytes": 16349
+      "sha256": "30e7e379138accca2e9c4aa73730b37bd90ce91b5ea1fbb680160f5ac64cae8c",
+      "bytes": 17173
     },
     {
       "path": "src/maintenance.py",
