@@ -37,8 +37,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "9d63a3ec24bd35f0bf5c0e3e8b2d708417c8333a372ae86c1384fd4c72889f74",
-      "bytes": 27064
+      "sha256": "b73b5c3b340aa7c77a7a195e99ded1ccae0176017d270eb15f5b74ec702ebbc7",
+      "bytes": 27034
     },
     {
       "path": "RELEASE-NOTES.md",
@@ -177,8 +177,8 @@
     },
     {
       "path": "native/src/gguf_runtime.rs",
-      "sha256": "a5968c75bda57cbf0fb6ff1f4d1f04b3d8d89f33651a9766e8a9a0ca459b9d65",
-      "bytes": 81469
+      "sha256": "d8f6d6d9002932aaaf18aa57dee8fd9853fe5943b658f36e0738a256e3ebc886",
+      "bytes": 85574
     },
     {
       "path": "native/src/gguf_setup.rs",
