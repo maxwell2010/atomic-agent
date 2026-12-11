@@ -2670,7 +2670,7 @@ impl FileCycle {
     fn finish(&self, config: &Config) -> Result<Option<String>, String> {
         if self.next != 6 { return Ok(None); }
         super::workspace::verify_final(&config.workspace, &self.target, "delete", None, self.trash_id.as_deref())?;
-        Ok(Some(format!("Готово: файл {} создан с текстом `{}`, прочитан, изменён на `{}`, повторно прочитан и перемещён в корзину. Отсутствие файла проверено списком папки и свежей проверкой на диске. Запуск кода и тестов не выполнялся.", evidence_text(&self.target, 1024), self.values[0], self.values[1])))
+        Ok(Some(format!("**Проверенные файлы Atomic Agent**\n\nГотово: файл {} создан с текстом `{}`, прочитан, изменён на `{}`, повторно прочитан и перемещён в корзину. Отсутствие файла проверено списком папки и свежей проверкой на диске. Запуск кода и тестов не выполнялся.", evidence_text(&self.target, 1024), self.values[0], self.values[1])))
     }
 }
 
@@ -3856,6 +3856,7 @@ mod tests {
         assert_eq!(outcome.task.calls, 6);
         assert!(outcome.task.inflight.is_none());
         assert!(outcome.text.contains("Готово: файл"));
+        assert!(!model_history(&outcome.text).contains("**Журнал инструментов Atomic Agent**"));
         assert!(!root.join("project/stream-action.txt").exists());
         let trash: Vec<_> = fs::read_dir(root.join(".candy-trash")).unwrap().collect();
         assert_eq!(trash.len(), 1);
