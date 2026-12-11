@@ -160,17 +160,17 @@ mod file_link_pointer_tests {
 
     use eframe::egui;
 
-    use egui_commonmark::{CommonMarkCache, CommonMarkViewer, FileLinkHooks};
+    use egui_commonmark::{CommonMarkCache, CommonMarkViewer, FileLinkHooks, FileLinkAction};
 
     use std::cell::RefCell;
 
     fn frame(ctx: &egui::Context, cache: &mut CommonMarkCache, text: &str, browser: bool,
 
-        calls: &RefCell<Vec<(String, bool)>>, events: Vec<egui::Event>) -> egui::FullOutput {
+        calls: &RefCell<Vec<(String, FileLinkAction)>>, events: Vec<egui::Event>) -> egui::FullOutput {
 
         let resolve = |name: &str| (name == "REPORT.md").then(|| "project/REPORT.md".to_owned());
 
-        let open = |path: &str, browser: bool| calls.borrow_mut().push((path.to_owned(), browser));
+        let open = |path: &str, browser: FileLinkAction| calls.borrow_mut().push((path.to_owned(), browser));
 
         let output = ctx.run(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0,480.0))), events, ..Default::default() }, |ctx| {
 
@@ -210,7 +210,7 @@ mod file_link_pointer_tests {
 
     fn click(ctx: &egui::Context, cache: &mut CommonMarkCache, text: &str, browser: bool,
 
-        calls: &RefCell<Vec<(String,bool)>>, pos: egui::Pos2, button: egui::PointerButton) -> egui::FullOutput {
+        calls: &RefCell<Vec<(String,FileLinkAction)>>, pos: egui::Pos2, button: egui::PointerButton) -> egui::FullOutput {
 
         frame(ctx,cache,text,browser,calls,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton { pos, button, pressed:true, modifiers:Default::default() }]);
 
@@ -232,7 +232,7 @@ mod file_link_pointer_tests {
 
             click(&ctx,&mut cache,text,true,&calls,pos,egui::PointerButton::Primary);
 
-            assert_eq!(&*calls.borrow(), &[("project/REPORT.md".to_owned(),false)]);
+            assert_eq!(&*calls.borrow(), &[("project/REPORT.md".to_owned(),FileLinkAction::Open)]);
 
         }
 
@@ -252,16 +252,32 @@ mod file_link_pointer_tests {
 
             let menu=frame(&ctx,&mut cache,text,enabled,&calls,vec![]);
 
-            let pos=text_center(&menu,"Открыть в браузере");
+            let pos=text_center(&menu,"Предпросмотр в Chromium");
 
             click(&ctx,&mut cache,text,enabled,&calls,pos,egui::PointerButton::Primary);
 
-            if enabled {assert_eq!(&*calls.borrow(),&[("project/REPORT.md".to_owned(),true)]);}
+            if enabled {assert_eq!(&*calls.borrow(),&[("project/REPORT.md".to_owned(),FileLinkAction::Preview)]);}
 
             else {assert!(calls.borrow().is_empty());}
 
         }
 
+    }
+
+    #[test]
+    fn context_reveal_dispatches_without_browser_capability() {
+        let ctx = egui::Context::default();
+        let mut cache = CommonMarkCache::default();
+        let calls = RefCell::new(Vec::new());
+        let text = "`REPORT.md`";
+        let output = frame(&ctx, &mut cache, text, false, &calls, vec![]);
+        let reference = text_center(&output, "REPORT.md");
+        click(&ctx, &mut cache, text, false, &calls, reference, egui::PointerButton::Secondary);
+        let menu = frame(&ctx, &mut cache, text, false, &calls, vec![]);
+        let reveal = text_center(&menu, "Показать в Проводнике");
+        assert!(calls.borrow().is_empty());
+        click(&ctx, &mut cache, text, false, &calls, reveal, egui::PointerButton::Primary);
+        assert_eq!(&*calls.borrow(), &[("project/REPORT.md".to_owned(), FileLinkAction::Reveal)]);
     }
 
     #[test]

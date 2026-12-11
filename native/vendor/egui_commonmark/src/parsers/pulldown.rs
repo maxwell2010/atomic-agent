@@ -605,11 +605,12 @@ impl<'f> CommonMarkViewerInternal<'f> {
     fn file_link(&self, ui: &mut Ui, display: &str, path: &str, hooks: crate::FileLinkHooks<'_>) {
         let response = ui.add(egui::Link::new(self.text_style.to_richtext(ui, display)))
             .on_hover_text("Открыть файл · Правый клик: действия с файлом");
-        if response.clicked() { (hooks.open)(path, false); }
+        if response.clicked() { (hooks.open)(path, crate::FileLinkAction::Open); }
         response.context_menu(|ui| {
-            if ui.button("Открыть файл").clicked() { (hooks.open)(path, false); ui.close_menu(); }
-            if ui.add_enabled(hooks.browser_enabled, egui::Button::new("Открыть в браузере")).clicked() {
-                (hooks.open)(path, true); ui.close_menu();
+            if ui.button("Открыть файл").clicked() { (hooks.open)(path, crate::FileLinkAction::Open); ui.close_menu(); }
+            if ui.button("Показать в Проводнике").clicked() { (hooks.open)(path, crate::FileLinkAction::Reveal); ui.close_menu(); }
+            if ui.add_enabled(hooks.browser_enabled, egui::Button::new("Предпросмотр в Chromium")).clicked() {
+                (hooks.open)(path, crate::FileLinkAction::Preview); ui.close_menu();
             }
         });
     }

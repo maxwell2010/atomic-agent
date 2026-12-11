@@ -100,9 +100,11 @@ pub struct CommonMarkViewer<'f> {
 #[derive(Clone, Copy)]
 pub struct FileLinkHooks<'a> {
     pub resolve: &'a dyn Fn(&str) -> Option<String>,
-    pub open: &'a dyn Fn(&str, bool),
+    pub open: &'a dyn Fn(&str, FileLinkAction),
     pub browser_enabled: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileLinkAction { Open, Reveal, Preview }
 impl std::fmt::Debug for FileLinkHooks<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("FileLinkHooks") }
 }

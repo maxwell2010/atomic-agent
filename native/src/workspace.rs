@@ -369,6 +369,19 @@ pub fn file_reference(root: &str, relative: &str) -> Result<bool, String> {
         Ok(_) => regular(&path).map(|_| true),
     }
 }
+/// Fresh canonical path for explicit native selection. Never execute this file.
+pub fn file_reference_path(root: &str, relative: &str) -> Result<PathBuf, String> {
+    let root = scope(root)?;
+    let path = resolve(&root, relative, false)?;
+    regular(&path)?;
+    let canonical = fs::canonicalize(&path).map_err(failure)?;
+    if !canonical.starts_with(&root) {
+        return Err("Выход из рабочей папки запрещён".into());
+    }
+    check_chain(&canonical)?;
+    regular(&canonical)?;
+    Ok(canonical)
+}
 
 pub fn trash_project(root: &str, name: &str) -> Result<(), String> {
     if !valid_name(name) {

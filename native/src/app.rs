@@ -1224,6 +1224,14 @@ impl CandyApp {
             Err(error)=>self.notice=error,
         }
     }
+    fn reveal_file_reference(&mut self, path: &str) {
+        let project=self.active().and_then(|d| d.project.as_deref());
+        let targets=crate::file_links::extract(&self.state.config.workspace,project,path);
+        let Some(path)=targets.get(path) else { self.notice="Файл недоступен в текущем проекте или уже удалён".into(); return; };
+        self.notice=match crate::explorer::reveal(&self.state.config.workspace,path) {
+            Ok(())=>"Файл выбран в Проводнике Windows".into(),Err(error)=>error,
+        };
+    }
     fn markdown_chunk(&mut self, ui: &mut egui::Ui, text: &str, links: bool) {
         if !links { CommonMarkViewer::new().show(ui,&mut self.cache,text); return; }
         use std::hash::{Hash, Hasher};
@@ -1237,11 +1245,11 @@ impl CandyApp {
             self.file_link_cache.insert(key,(std::time::Instant::now(),crate::file_links::extract(&root,project.as_deref(),text)));
         }
         let targets=self.file_link_cache.get(&key).unwrap().1.clone();
-        let action=std::cell::RefCell::new(None::<(String,bool)>);
+        let action=std::cell::RefCell::new(None::<(String,egui_commonmark::FileLinkAction)>);
         let resolve=|name:&str|targets.get(name).cloned();
-        let open=|path:&str,browser:bool|{action.replace(Some((path.into(),browser)));};
+        let open=|path:&str,action_kind:egui_commonmark::FileLinkAction|{action.replace(Some((path.into(),action_kind)));};
         CommonMarkViewer::new().file_links(egui_commonmark::FileLinkHooks{resolve:&resolve,open:&open,browser_enabled:self.rx.is_none()&&self.gateway_browser}).show(ui,&mut self.cache,text);
-        if let Some((path,browser))=action.into_inner(){self.open_file_reference(&path,browser);}
+        if let Some((path,kind))=action.into_inner(){match kind {egui_commonmark::FileLinkAction::Reveal=>self.reveal_file_reference(&path),egui_commonmark::FileLinkAction::Open=>self.open_file_reference(&path,false),egui_commonmark::FileLinkAction::Preview=>self.open_file_reference(&path,true)}}
     }
     fn markdown_raw(&mut self, ui: &mut egui::Ui, id: &str, text: &str) {
         ui.push_id(id, |ui| {
@@ -2611,7 +2619,8 @@ impl CandyApp {
                         else {let mut text=self.file_content.as_str();ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(f32::INFINITY));}
                         ui.horizontal_wrapped(|ui|{
                             if ui.add_enabled(self.rx.is_none()&&self.file_editing&&current,egui::Button::new("Сохранить файл")).clicked(){self.save_viewed_file();}
-                            if ui.add_enabled(self.rx.is_none()&&self.gateway_browser&&current,egui::Button::new("Открыть в браузере")).on_disabled_hover_text(if self.rx.is_some(){"Дождитесь завершения текущей задачи"}else{"Нужен подключённый изолированный браузер и открытый файл"}).clicked(){self.preview_saved_file();}
+                            if ui.button("Показать в Проводнике").clicked(){ match crate::explorer::reveal(&self.state.config.workspace,&self.file_path){Ok(())=>self.file_note="Файл выбран в Проводнике Windows".into(),Err(e)=>self.file_note=e} }
+                            if ui.add_enabled(self.rx.is_none()&&self.gateway_browser&&current,egui::Button::new("Предпросмотр в Chromium")).on_disabled_hover_text(if self.rx.is_some(){"Дождитесь завершения текущей задачи"}else{"Нужен подключённый изолированный браузер и открытый файл"}).clicked(){self.preview_saved_file();}
                         });
                         ui.weak("Браузер показывает сохранённую версию файла. Правки автоматически не сохраняются.");
                     }

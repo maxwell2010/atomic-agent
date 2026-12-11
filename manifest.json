@@ -42,8 +42,8 @@
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "53e4a6647c4af13a50399858dd51c28ba84c57d58dce985ef6de98b13cb03116",
-      "bytes": 22929
+      "sha256": "f33c8b7483751d8e0e22df11ec7b0e54f8bba45382a049dc16b812a8953d1c1b",
+      "bytes": 23140
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -142,13 +142,18 @@
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "f447072c2e7f25d98efec52a1128568859ae1959e5c5c8888075a24b8ae919ad",
-      "bytes": 232491
+      "sha256": "1541f26b19b3fb0ac49f1d29a55ce7bd698156b02160527844e769f1fef8e5f9",
+      "bytes": 233633
     },
     {
       "path": "native/src/boundary.rs",
       "sha256": "e71eef6490357d318b3571e24d758f04fa311cd806455ec194285f1a4b71866d",
       "bytes": 10088
+    },
+    {
+      "path": "native/src/explorer.rs",
+      "sha256": "4ca30b2a2048384069bd0e4069af1c509b7280808a32338bc9b58b3d84193b49",
+      "bytes": 5810
     },
     {
       "path": "native/src/file_links.rs",
@@ -167,13 +172,13 @@
     },
     {
       "path": "native/src/main.rs",
-      "sha256": "f857f6fbd2f14787589f7deab24f076e15e5e0341d4ffa1da18a3c4b6ef40dab",
-      "bytes": 5381
+      "sha256": "ab6f6e27a4bae823c94b43a788818f0ee26a7238656e0cbdee0c1c2296d48d70",
+      "bytes": 5395
     },
     {
       "path": "native/src/markdown_layout_tests.rs",
-      "sha256": "f03b17e37cbd129f79b16932577ac869fd1e8ddc9928718aee302c44beb52358",
-      "bytes": 9108
+      "sha256": "5da5b4fb4257969902baafa05f5011d093d576f0d784962fc4d1313106479073",
+      "bytes": 10073
     },
     {
       "path": "native/src/services.rs",
@@ -212,8 +217,8 @@
     },
     {
       "path": "native/src/workspace.rs",
-      "sha256": "566b1d67f8dc0c75699cb0b493a7b6803e2d914e0b511d0517522c0b74c252bf",
-      "bytes": 47775
+      "sha256": "e7d22e0213a749ca651335c00e5da67deabc88db91be7ad79cfc54983adae947",
+      "bytes": 48312
     },
     {
       "path": "native/vendor/egui_commonmark/Cargo.toml",
@@ -242,8 +247,8 @@
     },
     {
       "path": "native/vendor/egui_commonmark/src/lib.rs",
-      "sha256": "abef996fae99f841bbca1d3b8e5bf2a1414f9335f62543b6d7016bdadef426fc",
-      "bytes": 12354
+      "sha256": "60ac0279c66fbf87d90b84644931a2361fa35055240f243a8fb63ad102c83d76",
+      "bytes": 12459
     },
     {
       "path": "native/vendor/egui_commonmark/src/parsers/mod.rs",
@@ -252,8 +257,8 @@
     },
     {
       "path": "native/vendor/egui_commonmark/src/parsers/pulldown.rs",
-      "sha256": "1c16620b0f501fa3b85888e5086952da8105dfe8dbc6417e403ec518bdeef4c4",
-      "bytes": 33038
+      "sha256": "0187ec100bd41a4f2dc0d1e6a90351780acb0bc45dd5597369b7e8657ae6b924",
+      "bytes": 33261
     },
     {
       "path": "src/.dockerignore",
@@ -562,8 +567,8 @@
     },
     {
       "path": "tools/build_bundle.py",
-      "sha256": "9fd12630db00649f95b7496a6b7b7860b804b125e81cd59b30618ab4cfd14fe0",
-      "bytes": 8577
+      "sha256": "92f7ab9ed90d14226fbad986346f76f8398d44a018483116f0ef08288cfbb71d",
+      "bytes": 8602
     },
     {
       "path": "tools/build_verifier.py",
