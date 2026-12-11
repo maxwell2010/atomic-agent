@@ -1999,6 +1999,11 @@ impl ToolLedger {
     }
 }
 fn model_history(text: &str) -> &str {
+    if text.starts_with("**Проверенные файлы Candy**\n\n") {
+        if let Some((summary, _)) = text.rsplit_once("\n\n**Журнал инструментов Candy**\n\n") {
+            return summary;
+        }
+    }
     if text.starts_with("**Журнал инструментов Candy**\n\n")
         || text
             .starts_with("**Проверка действий Candy:** в этом сообщении инструменты не вызывались.")
@@ -2965,6 +2970,14 @@ fn chat_engine(
                 .filter(|path| !verified_docs.contains_key(*path))
                 .cloned()
                 .collect();
+            // Once the explicitly requested source change and clean run are proven,
+            // move straight to the missing report instead of asking for more reads.
+            if code_changes && source_proof.is_some() && (!need_run || run_verified)
+                && !pending_docs.is_empty() && prefs.mode == "auto" {
+                forced_docs = pending_docs.clone();
+                force_filesystem = true;
+                force_run = false;
+            }
             if readonly_stagnation >= 2 {
                 if !pending_docs.is_empty() && (!need_run || run_verified) && prefs.mode == "auto" {
                     forced_docs = pending_docs.clone();
@@ -2986,7 +2999,7 @@ fn chat_engine(
                 facts.as_ref(),
             )?;
             if !forced_docs.is_empty() {
-                context.push(json!({"role":"system","content":format!("Заверши запрошенный отчёт сейчас. Следующий вызов: filesystem, action=write, path один из {:?}, content - непустой отчёт по уже полученным фактам инструментов. Не перечитывай исходники, не повторяй тесты, не меняй другие файлы. Укажи фактический результат тестов; не придумывай данные.", forced_docs)}));
+                context.push(json!({"role":"system","content":format!("Заверши запрошенный отчёт сейчас. Следующий вызов: filesystem, action=write, path один из {:?}, content - непустой отчёт по уже полученным фактам инструментов. Не перечитывай исходники, не повторяй тесты, не меняй другие файлы. Укажи фактический результат тестов и проверенные изменения. Не добавляй неподтверждённые объяснения поведения языка или причин ошибок; не придумывай данные.", forced_docs)}));
             }
             let _ = progress.send(format!("Шаг {}: запрос к модели", step + 1));
             let forced_name = if force_run {
@@ -3869,7 +3882,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn restored_source_write_current_clean_run_and_report_finalize_after_batch() {
+    fn restored_source_write_current_clean_run_forces_report_then_finalizes() {
         let root = engine_fixture();
         fs::create_dir(root.join("sdk")).unwrap();
         fs::write(root.join("sdk/module.py"), "prior verified change").unwrap();
@@ -3877,11 +3890,12 @@ mod tests {
         let (address, server) = mock(vec![
             response(json!({"data":[{"id":"safe-model"}]})),
             response(
-                json!({"choices":[{"message":{"tool_calls":[call("read","filesystem",json!({"action":"read","path":"sdk/module.py"})),call("run","run_project",json!({"runtime":"python","task":"test"})),call("report","filesystem",json!({"action":"write","path":"sdk/REPORT.md","content":"# Report\nCurrent tests passed."}))]}}]}),
+                json!({"choices":[{"message":{"tool_calls":[call("read","filesystem",json!({"action":"read","path":"sdk/module.py"})),call("run","run_project",json!({"runtime":"python","task":"test"}))]}}]}),
             ),
             response(json!({"workspaceRoot":root.to_string_lossy()})),
             response(json!({"token":"fixture_token"})),
             response(json!({"id":"job","done":true,"exit_code":0})),
+            response(json!({"choices":[{"message":{"tool_calls":[call("report","filesystem",json!({"action":"write","path":"REPORT.md","content":"# Report\nCurrent tests passed."}))]}}]})),
         ]);
         let mut c = config(&address);
         c.workspace = root.to_string_lossy().into();
@@ -3918,13 +3932,18 @@ mod tests {
         assert_eq!(outcome.task.status, TaskStatus::Review);
         assert!(outcome.text.contains("до восстановления"));
         assert!(!outcome.text.contains("Ответ модели"));
-        assert_eq!(outcome.task.steps, 1);
+        assert_eq!(outcome.task.steps, 2);
         assert_eq!(
             fs::read_to_string(root.join("sdk/module.py")).unwrap(),
             "prior verified change"
         );
         receiver.join().unwrap();
-        assert_eq!(server.join().unwrap().len(), 5);
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 6);
+        let final_request: Value = serde_json::from_str(requests[5].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(final_request["tool_choice"]["function"]["name"], "filesystem");
+        assert_eq!(final_request["tools"][0]["function"]["parameters"]["properties"]["action"]["enum"], json!(["write"]));
+        assert_eq!(model_history(&outcome.text).contains("**Журнал инструментов Candy**"), false);
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

@@ -52,7 +52,15 @@ struct EvidenceView<'a> {
 fn evidence_view(text: &str) -> Option<EvidenceView<'_>> {
     const DELIMITER: &str = "\n\n---\n\n**Ответ модели (может содержать неточности):**\n\n";
     const NO_TOOLS:&str="**Проверка действий Candy:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.";
-    let (evidence, model) = text.split_once(DELIMITER)?;
+    let (evidence, model) = if let Some(parts) = text.split_once(DELIMITER) {
+        parts
+    } else if text.starts_with("**Проверенные файлы Candy**\n\n") {
+        let marker = "\n\n**Журнал инструментов Candy**\n\n";
+        let index = text.rfind(marker)?;
+        (&text[index + 2..], &text[..index])
+    } else {
+        return None;
+    };
     let (journal, note) = evidence
         .split_once("\n\n**Сообщение приложения:** ")
         .map(|(a, b)| (a, Some(b)))
@@ -3670,6 +3678,17 @@ mod compact_layout_tests {
         let view = evidence_view(&no_tools).unwrap();
         assert_eq!(view.summary, "Без действий");
         assert!(!view.warning);
+    }
+    #[test]
+    fn verified_artifact_summary_keeps_trailing_journal_collapsed() {
+        let summary = "**Проверенные файлы Candy**\n\nREPORT.md сохранён и прочитан.";
+        let raw = format!("{}\n\n{}", summary, ledger(0));
+        let view = evidence_view(&raw).unwrap();
+        assert_eq!(view.model, summary);
+        assert!(view.evidence.starts_with("**Журнал инструментов Candy**"));
+        assert_eq!(view.summary, "Действия · операций: 2");
+        assert!(!view.warning);
+        assert!(evidence_view(&format!("Цитата: {}",raw)).is_none());
     }
     #[test]
     fn evidence_is_collapsed_but_error_badge_is_visible() {
