@@ -223,6 +223,7 @@ pub struct CandyApp {
     projects: Vec<String>,
     panel: Panel,
     cache: CommonMarkCache,
+    file_link_cache: std::collections::BTreeMap<u64, (std::time::Instant, std::collections::BTreeMap<String, String>)>,
     rx: Option<mpsc::Receiver<Reply>>,
     turn_started: Option<std::time::Instant>,
     stream_rx: Option<mpsc::Receiver<crate::streaming::Update>>,
@@ -309,6 +310,7 @@ impl CandyApp {
             projects,
             panel: if welcome { Panel::Welcome } else { Panel::None },
             cache: CommonMarkCache::default(),
+            file_link_cache: Default::default(),
             rx: None,
             turn_started: None,
             stream_rx: None,
@@ -805,6 +807,7 @@ impl CandyApp {
                     && e.action == "write"
                     && e.state == "verified"
                     && e.sha256.is_some()
+                    && crate::file_links::extract(&self.state.config.workspace, dialog.project.as_deref(), &e.target).contains_key(&e.target)
                     && (e.target.to_lowercase().ends_with(".md")
                         || e.target.to_lowercase().ends_with(".txt"))
             }) {
@@ -1203,15 +1206,52 @@ impl CandyApp {
             self.markdown_raw(ui, id, text);
         }
     }
+    fn open_file_reference(&mut self, path: &str, browser: bool) {
+        if self.file_dirty() { self.notice="Сначала сохраните или отмените правку открытого файла".into(); return; }
+        if browser && (self.rx.is_some() || !self.gateway_browser) { self.notice="Дождитесь завершения задачи и подключите браузер сайтов".into(); return; }
+        let project=self.active().and_then(|d| d.project.as_deref());
+        let targets=crate::file_links::extract(&self.state.config.workspace,project,path);
+        let Some(path)=targets.get(path).cloned() else { self.notice="Файл недоступен в текущем проекте или уже удалён".into(); return; };
+        match workspace::tool(&self.state.config.workspace,&json!({"action":"read","path":path})) {
+            Ok(value)=>{
+                let Some(content)=value["content"].as_str() else { self.notice="Файл не прочитан".into(); return; };
+                self.file_path=path.clone();self.file_content=content.into();
+                self.file_loaded=Some((self.state.config.workspace.clone(),path,content.into()));
+                self.file_editing=false;self.file_markdown=true;self.file_entries.clear();
+                self.file_note="Просмотр сохранённого файла".into();self.panel=Panel::Files;
+                if browser { self.preview_saved_file(); }
+            },
+            Err(error)=>self.notice=error,
+        }
+    }
+    fn markdown_chunk(&mut self, ui: &mut egui::Ui, text: &str, links: bool) {
+        if !links { CommonMarkViewer::new().show(ui,&mut self.cache,text); return; }
+        use std::hash::{Hash, Hasher};
+        let root=self.state.config.workspace.clone();
+        let project=self.active().and_then(|d|d.project.clone());
+        let mut hash=std::collections::hash_map::DefaultHasher::new();
+        (&root,&project,text).hash(&mut hash);let key=hash.finish();
+        let fresh=self.file_link_cache.get(&key).is_some_and(|(at,_)|at.elapsed()<std::time::Duration::from_secs(2));
+        if !fresh {
+            if self.file_link_cache.len()>=64 { self.file_link_cache.clear(); }
+            self.file_link_cache.insert(key,(std::time::Instant::now(),crate::file_links::extract(&root,project.as_deref(),text)));
+        }
+        let targets=self.file_link_cache.get(&key).unwrap().1.clone();
+        let action=std::cell::RefCell::new(None::<(String,bool)>);
+        let resolve=|name:&str|targets.get(name).cloned();
+        let open=|path:&str,browser:bool|{action.replace(Some((path.into(),browser)));};
+        CommonMarkViewer::new().file_links(egui_commonmark::FileLinkHooks{resolve:&resolve,open:&open,browser_enabled:self.rx.is_none()&&self.gateway_browser}).show(ui,&mut self.cache,text);
+        if let Some((path,browser))=action.into_inner(){self.open_file_reference(&path,browser);}
+    }
     fn markdown_raw(&mut self, ui: &mut egui::Ui, id: &str, text: &str) {
         ui.push_id(id, |ui| {
             let mut remaining = text;
             let mut part = 0;
             while let Some(start) = remaining.find("<details>") {
-                CommonMarkViewer::new().show(ui, &mut self.cache, &remaining[..start]);
+                self.markdown_chunk(ui, &remaining[..start], id != "saved-file-preview");
                 let rest = &remaining[start + 9..];
                 let Some(end) = rest.find("</details>") else {
-                    CommonMarkViewer::new().show(ui, &mut self.cache, &remaining[start..]);
+                    self.markdown_chunk(ui, &remaining[start..], id != "saved-file-preview");
                     return;
                 };
                 let body = &rest[..end];
@@ -1227,7 +1267,7 @@ impl CandyApp {
                 egui::CollapsingHeader::new(title)
                     .id_salt((id, part))
                     .show(ui, |ui| {
-                        CommonMarkViewer::new().show(ui, &mut self.cache, content);
+                        self.markdown_chunk(ui, content, id != "saved-file-preview");
                     });
                 remaining = &rest[end + 10..];
                 part += 1;
@@ -1237,10 +1277,10 @@ impl CandyApp {
                     egui::CollapsingHeader::new("Скрытый текст")
                         .id_salt((id, "spoiler", index))
                         .show(ui, |ui| {
-                            CommonMarkViewer::new().show(ui, &mut self.cache, chunk);
+                            self.markdown_chunk(ui, chunk, id != "saved-file-preview");
                         });
                 } else {
-                    CommonMarkViewer::new().show(ui, &mut self.cache, chunk);
+                    self.markdown_chunk(ui, chunk, id != "saved-file-preview");
                 }
             }
         });
@@ -2850,6 +2890,55 @@ mod checkpoint_ui_tests {
             events,
             ..Default::default()
         }
+    }
+    #[test]
+    fn chat_file_open_reads_current_disk_and_preserves_unsaved_buffer() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        let root = PathBuf::from(&app.state.config.workspace);
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        std::fs::write(root.join("project/report.md"), "# Fresh report").unwrap();
+        std::fs::write(root.join("other/private.txt"), "other project").unwrap();
+        app.state.chats[0].project = Some("project".into());
+        app.open_file_reference("project/report.md", false);
+        assert!(app.panel == Panel::Files);
+        assert_eq!(app.file_content, "# Fresh report");
+        assert!(!app.file_editing);
+        app.file_editing = true;
+        app.file_content = "unsaved draft".into();
+        app.open_file_reference("project/report.md", false);
+        assert_eq!(app.file_content, "unsaved draft");
+        assert!(app.notice.contains("Сначала сохраните"));
+        app.file_content = "# Fresh report".into();
+        app.file_editing = false;
+        app.open_file_reference("other/private.txt", false);
+        assert_eq!(app.file_content, "# Fresh report");
+        assert!(app.notice.contains("недоступен"));
+        std::fs::remove_file(root.join("project/report.md")).unwrap();
+        app.open_file_reference("project/report.md", false);
+        assert!(app.notice.contains("уже удалён"));
+        assert!(!root.join("project/report.md").exists());
+    }
+    #[test]
+    fn browser_file_action_requires_available_browser_before_reading() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        let root = PathBuf::from(&app.state.config.workspace);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("report.md"), "saved").unwrap();
+        app.gateway_browser = false;
+        app.open_file_reference("report.md", true);
+        assert!(app.file_loaded.is_none());
+        assert!(app.notice.contains("подключите браузер"));
+        app.gateway_browser = true;
+        let (_tx, rx) = mpsc::channel();
+        app.rx = Some(rx);
+        app.open_file_reference("report.md", true);
+        assert!(app.file_loaded.is_none());
+        assert!(app.notice.contains("Дождитесь"));
     }
     #[test]
     fn task_status_follows_latest_user_message_in_conversation() {

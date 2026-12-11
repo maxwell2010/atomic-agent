@@ -93,11 +93,28 @@ use egui_commonmark_backend::*;
 #[derive(Debug, Default)]
 pub struct CommonMarkViewer<'f> {
     options: CommonMarkOptions<'f>,
+    file_links: Option<FileLinkHooks<'f>>,
+}
+
+/// Application-owned file references. Never routed through the OS URL opener.
+#[derive(Clone, Copy)]
+pub struct FileLinkHooks<'a> {
+    pub resolve: &'a dyn Fn(&str) -> Option<String>,
+    pub open: &'a dyn Fn(&str, bool),
+    pub browser_enabled: bool,
+}
+impl std::fmt::Debug for FileLinkHooks<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("FileLinkHooks") }
 }
 
 impl<'f> CommonMarkViewer<'f> {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn file_links(mut self, hooks: FileLinkHooks<'f>) -> Self {
+        self.file_links = Some(hooks);
+        self
     }
 
     /// The amount of spaces a bullet point is indented. By default this is 4
@@ -230,7 +247,7 @@ impl<'f> CommonMarkViewer<'f> {
     ) -> egui::InnerResponse<()> {
         egui_commonmark_backend::prepare_show(cache, ui.ctx());
 
-        let (response, _) = parsers::pulldown::CommonMarkViewerInternal::new().show(
+        let (response, _) = parsers::pulldown::CommonMarkViewerInternal::new().with_file_links(self.file_links).show(
             ui,
             cache,
             &self.options,
@@ -253,7 +270,7 @@ impl<'f> CommonMarkViewer<'f> {
         self.options.mutable = true;
         egui_commonmark_backend::prepare_show(cache, ui.ctx());
 
-        let (response, checkmark_events) = parsers::pulldown::CommonMarkViewerInternal::new().show(
+        let (response, checkmark_events) = parsers::pulldown::CommonMarkViewerInternal::new().with_file_links(self.file_links).show(
             ui,
             cache,
             &self.options,
@@ -296,7 +313,7 @@ impl<'f> CommonMarkViewer<'f> {
         text: &str,
     ) {
         egui_commonmark_backend::prepare_show(cache, ui.ctx());
-        parsers::pulldown::CommonMarkViewerInternal::new().show_scrollable(
+        parsers::pulldown::CommonMarkViewerInternal::new().with_file_links(self.file_links).show_scrollable(
             Id::new(source_id),
             ui,
             cache,

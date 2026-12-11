@@ -64,7 +64,8 @@ struct DefinitionList {
     is_def_list_def: bool,
 }
 
-pub struct CommonMarkViewerInternal {
+pub struct CommonMarkViewerInternal<'f> {
+    file_links: Option<crate::FileLinkHooks<'f>>,
     curr_table: usize,
     text_style: Style,
     list: List,
@@ -87,9 +88,11 @@ pub(crate) struct CheckboxClickEvent {
     pub(crate) span: Range<usize>,
 }
 
-impl CommonMarkViewerInternal {
+impl<'f> CommonMarkViewerInternal<'f> {
+    pub fn with_file_links(mut self, hooks: Option<crate::FileLinkHooks<'f>>) -> Self { self.file_links = hooks; self }
     pub fn new() -> Self {
         Self {
+            file_links: None,
             curr_table: 0,
             text_style: Style::default(),
             list: List::default(),
@@ -115,7 +118,7 @@ fn parser_options_math(is_math_enabled: bool) -> pulldown_cmark::Options {
     }
 }
 
-impl CommonMarkViewerInternal {
+impl<'f> CommonMarkViewerInternal<'f> {
     /// Be aware that this acquires egui::Context internally.
     /// If split Id is provided then split points will be populated
     pub(crate) fn show(
@@ -595,8 +598,55 @@ impl CommonMarkViewerInternal {
         } else if let Some(link) = &mut self.link {
             link.text.push(rich_text);
         } else {
-            ui.label(rich_text);
+            if !self.file_text(&text, ui) { ui.label(rich_text); }
         }
+    }
+
+    fn file_link(&self, ui: &mut Ui, display: &str, path: &str, hooks: crate::FileLinkHooks<'_>) {
+        let response = ui.add(egui::Link::new(self.text_style.to_richtext(ui, display)))
+            .on_hover_text("Открыть файл · Правый клик: действия с файлом");
+        if response.clicked() { (hooks.open)(path, false); }
+        response.context_menu(|ui| {
+            if ui.button("Открыть файл").clicked() { (hooks.open)(path, false); ui.close_menu(); }
+            if ui.add_enabled(hooks.browser_enabled, egui::Button::new("Открыть в браузере")).clicked() {
+                (hooks.open)(path, true); ui.close_menu();
+            }
+        });
+    }
+
+    fn file_text(&self, text: &str, ui: &mut Ui) -> bool {
+        let Some(hooks) = self.file_links else { return false; };
+        if let Some(path) = (hooks.resolve)(text) {
+            self.file_link(ui, text, &path, hooks);
+            return true;
+        }
+        // Inline code is atomic: a command or code expression is never split
+        // into file actions. Fenced code, images and existing links bypass this.
+        if self.text_style.code { return false; }
+        let mut pieces: Vec<(String, Option<String>)> = Vec::new();
+        let mut found = false;
+        for token in text.split_inclusive(char::is_whitespace) {
+            let candidate = token.trim().trim_start_matches(['(', '[', '{', '"', '\''])
+                .trim_end_matches([',', '.', ';', '!', '?', ')', ']', '}', '"', '\'']);
+            if let Some(path) = (hooks.resolve)(candidate) {
+                let begin = token.find(candidate).unwrap_or(0);
+                if begin > 0 { pieces.push((token[..begin].into(), None)); }
+                pieces.push((candidate.into(), Some(path)));
+                if begin + candidate.len() < token.len() { pieces.push((token[begin + candidate.len()..].into(), None)); }
+                found = true;
+            } else if let Some((plain, None)) = pieces.last_mut() {
+                plain.push_str(token);
+            } else { pieces.push((token.into(), None)); }
+        }
+        if !found { return false; }
+        let spacing = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (display, path) in pieces {
+            if let Some(path) = path { self.file_link(ui, &display, &path, hooks); }
+            else { ui.label(self.text_style.to_richtext(ui, &display)); }
+        }
+        ui.spacing_mut().item_spacing.x = spacing;
+        true
     }
 
     fn start_tag(&mut self, ui: &mut Ui, tag: pulldown_cmark::Tag, options: &CommonMarkOptions) {

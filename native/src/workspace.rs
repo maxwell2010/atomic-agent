@@ -359,6 +359,16 @@ pub fn project_available(root: &str, name: &str) -> Result<(), String> {
     let root = scope(root)?;
     verify_directory(&resolve(&root, name, false)?)
 }
+/// Metadata-only validation for a user-visible local file reference.
+pub fn file_reference(root: &str, relative: &str) -> Result<bool, String> {
+    let root = scope(root)?;
+    let path = resolve(&root, relative, false)?;
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(failure(e)),
+        Ok(_) => regular(&path).map(|_| true),
+    }
+}
 
 pub fn trash_project(root: &str, name: &str) -> Result<(), String> {
     if !valid_name(name) {

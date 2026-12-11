@@ -42,8 +42,8 @@
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "fe6c7d662a94d4376d6d666731952254cef7c9c52dd0cb6310a19fdacf36e6a3",
-      "bytes": 22122
+      "sha256": "53e4a6647c4af13a50399858dd51c28ba84c57d58dce985ef6de98b13cb03116",
+      "bytes": 22929
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -57,8 +57,8 @@
     },
     {
       "path": "VERSION",
-      "sha256": "1c43c7b1a49f08db663e5ab8b3fc9e3ff84743543ce0b5e2a5fc3c2d33c574e6",
-      "bytes": 6
+      "sha256": "1f979b9c4243b652f0c2caea91c392779120eca0fb28f518f7c8daed590cb9fd",
+      "bytes": 7
     },
     {
       "path": "bootstrap-catalog.json",
@@ -102,13 +102,13 @@
     },
     {
       "path": "native/Cargo.lock",
-      "sha256": "c8bd2c2efd9c2e74afc272538f41ab9225f69f5b04d77abdad3aa698502e9c8c",
-      "bytes": 120305
+      "sha256": "93e5357a80fd3b0a8d000ed8ee9e83f20bfb8bb96b61694dddcaae46733a9234",
+      "bytes": 120306
     },
     {
       "path": "native/Cargo.toml",
-      "sha256": "6f0588adbfedb666cdda5a5f5344aa783aefdedf881f42efeeab740ad0d708a9",
-      "bytes": 1025
+      "sha256": "7326bf289cb51ab5660fb6ae4c5d6227317bfab6e99a56ac7ca8989bc1a9acbb",
+      "bytes": 1026
     },
     {
       "path": "native/Dockerfile.build",
@@ -142,13 +142,18 @@
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "8817ddce69ee005eaaf3fa43e4220b3db9706f2fac2952151c30a09d35fbbce0",
-      "bytes": 226758
+      "sha256": "f447072c2e7f25d98efec52a1128568859ae1959e5c5c8888075a24b8ae919ad",
+      "bytes": 232491
     },
     {
       "path": "native/src/boundary.rs",
       "sha256": "e71eef6490357d318b3571e24d758f04fa311cd806455ec194285f1a4b71866d",
       "bytes": 10088
+    },
+    {
+      "path": "native/src/file_links.rs",
+      "sha256": "8951bb016773c057c2aa62881e3bee023f8db5754588d8553d0bbd5e8565a638",
+      "bytes": 8145
     },
     {
       "path": "native/src/icon.rs",
@@ -162,13 +167,13 @@
     },
     {
       "path": "native/src/main.rs",
-      "sha256": "56e05c684873dddcd0082f0ffeea9f5bd3bbfc8958f5777b5ab1a10330391cec",
-      "bytes": 5365
+      "sha256": "f857f6fbd2f14787589f7deab24f076e15e5e0341d4ffa1da18a3c4b6ef40dab",
+      "bytes": 5381
     },
     {
       "path": "native/src/markdown_layout_tests.rs",
-      "sha256": "701afe04d777070a4992f9aa74993822ad65bda99d86f294aec5b3afa0149994",
-      "bytes": 4673
+      "sha256": "f03b17e37cbd129f79b16932577ac869fd1e8ddc9928718aee302c44beb52358",
+      "bytes": 9108
     },
     {
       "path": "native/src/services.rs",
@@ -207,8 +212,8 @@
     },
     {
       "path": "native/src/workspace.rs",
-      "sha256": "569903273af74c7c7e9a5affede65594aa7eeedc2d108299a7c347b6a3841c38",
-      "bytes": 47348
+      "sha256": "566b1d67f8dc0c75699cb0b493a7b6803e2d914e0b511d0517522c0b74c252bf",
+      "bytes": 47775
     },
     {
       "path": "native/vendor/egui_commonmark/Cargo.toml",
@@ -227,8 +232,8 @@
     },
     {
       "path": "native/vendor/egui_commonmark/PATCH-NOTES.md",
-      "sha256": "8f85d5eac106fad9ed95156500b9935ba280179718e779938027acba803d2c67",
-      "bytes": 892
+      "sha256": "c4cb583aeb9e84b95d9e0764debb47583b82374dca7dc739c995864c512fc184",
+      "bytes": 1181
     },
     {
       "path": "native/vendor/egui_commonmark/README.md",
@@ -237,8 +242,8 @@
     },
     {
       "path": "native/vendor/egui_commonmark/src/lib.rs",
-      "sha256": "1b07eda86acf2631b2464eda4b4428e5bfcd8f7510634211fd80e02a1a6eed99",
-      "bytes": 11676
+      "sha256": "abef996fae99f841bbca1d3b8e5bf2a1414f9335f62543b6d7016bdadef426fc",
+      "bytes": 12354
     },
     {
       "path": "native/vendor/egui_commonmark/src/parsers/mod.rs",
@@ -247,8 +252,8 @@
     },
     {
       "path": "native/vendor/egui_commonmark/src/parsers/pulldown.rs",
-      "sha256": "19d24d968eb70b1e1585f8579ac8048e7e2a1af9c7216bb835e5861d7a9c9b87",
-      "bytes": 30241
+      "sha256": "1c16620b0f501fa3b85888e5086952da8105dfe8dbc6417e403ec518bdeef4c4",
+      "bytes": 33038
     },
     {
       "path": "src/.dockerignore",
@@ -427,8 +432,8 @@
     },
     {
       "path": "src/static/index.html",
-      "sha256": "5ca1e1a35249ab5d286adeb542a08b1f6bdbaa2058b876adbf112050c51c085e",
-      "bytes": 6125
+      "sha256": "dfca52d5cf72bd42b25c21ca412f341bb941466aa7ca8d1aa7115cc5698b8501",
+      "bytes": 6126
     },
     {
       "path": "src/static/manage.css",
@@ -557,8 +562,8 @@
     },
     {
       "path": "tools/build_bundle.py",
-      "sha256": "bcf2e27a97dc53b268e09cfa7b23107cd1626771720899aa6dbb9e35c6ed8a21",
-      "bytes": 8550
+      "sha256": "9fd12630db00649f95b7496a6b7b7860b804b125e81cd59b30618ab4cfd14fe0",
+      "bytes": 8577
     },
     {
       "path": "tools/build_verifier.py",

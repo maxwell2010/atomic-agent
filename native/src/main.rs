@@ -2,6 +2,7 @@
 mod api;
 mod app;
 mod boundary;
+mod file_links;
 mod icon;
 mod local_runtime;
 #[cfg(test)]
