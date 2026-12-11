@@ -1,4 +1,4 @@
-"""Published Candy CLI smoke in a fresh GitHub-hosted Windows profile, not a GUI test."""
+"""Published Atomic Agent CLI smoke in a fresh GitHub-hosted Windows profile, not a GUI test."""
 import argparse
 import contextlib
 import errno
@@ -257,7 +257,7 @@ def require_closed_default_port():
 def default_cli_smoke(exe, release_version, env, work, reports):
     require_closed_default_port()
     default_data = pathlib.Path(env['LOCALAPPDATA']) / 'MintCandy/Candy'
-    default_workspace = pathlib.Path(env['USERPROFILE']) / 'Documents/Candy Projects'
+    default_workspace = pathlib.Path(env['USERPROFILE']) / ('Documents/Atomic Agent Projects' if tuple(map(int, release_version.split('.'))) >= (0, 4, 5) else 'Documents/Candy Projects')
     if default_data.exists() or default_workspace.exists():
         raise ValueError('Default-profile smoke must start with absent data and workspace')
     report_path = reports / 'true-default.json'
@@ -353,7 +353,7 @@ def main(argv=None):
         if isinstance(error, ReleaseFetchError):
             report['downloadFailure'] = error.diagnostic
     (report_dir / 'first-run.json').write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
-    lines = ['## Candy ' + release_version + ' fresh-profile CLI check', '',
+    lines = ['## Atomic Agent ' + release_version + ' fresh-profile CLI check', '',
              'Result: ' + ('PASS' if report['passed'] else 'FAIL'), '',
              '- Publisher signature verified: ' + str(report.get('publisherSignatureVerified', False)),
              '- Archive and internal hashes verified: ' + str(report.get('internalManifestVerified', False)),

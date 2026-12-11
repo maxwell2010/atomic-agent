@@ -1,4 +1,4 @@
-//! Original Candy / MintCandy mark, drawn from the same geometry at every size.
+//! Original Atomic Agent mark, drawn from the same geometry at every size.
 //! No downloaded artwork, platform icon assets or third-party fonts are used.
 
 fn rounded(x: f32, y: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> bool {
@@ -13,19 +13,17 @@ fn sample(x: f32, y: f32) -> [u8; 4] {
     }
     let background = [15, 28, 29, 255];
     let mint = [113, 237, 187, 255];
-    let dx = x - 0.49;
+    let dx = x - 0.5;
     let dy = y - 0.5;
-    let r2 = dx * dx + dy * dy;
-    // An open C with broad arms remains legible at the 16-pixel Explorer size.
-    let c = (0.18 * 0.18..=0.305 * 0.305).contains(&r2) && !(x > 0.52 && dy.abs() < 0.157);
-    // The small agent visor also reads as the C's circuit connection.
-    let visor = rounded(x, y, 0.58, 0.5, 0.15, 0.052, 0.035);
-    let eyes = ((x - 0.535).abs() < 0.014 || (x - 0.625).abs() < 0.014) && (y - 0.5).abs() < 0.018;
-    if (c || visor) && !eyes {
-        mint
-    } else {
-        background
-    }
+    // Three orbital rings and a nucleus form the Atomic Agent mark.
+    let orbit = [0.0_f32, std::f32::consts::FRAC_PI_3, -std::f32::consts::FRAC_PI_3]
+        .iter().any(|angle| {
+            let xr = dx * angle.cos() + dy * angle.sin();
+            let yr = -dx * angle.sin() + dy * angle.cos();
+            ((xr / 0.32).powi(2) + (yr / 0.125).powi(2) - 1.0).abs() < 0.22
+        });
+    let nucleus = dx * dx + dy * dy < 0.09 * 0.09;
+    if orbit || nucleus { mint } else { background }
 }
 
 /// Return straight-alpha sRGB RGBA pixels for the window and executable icon.

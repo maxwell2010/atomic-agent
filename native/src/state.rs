@@ -493,7 +493,7 @@ pub fn import_backup(state: &mut State, path: &Path) -> Result<String, String> {
                     "local-{}",
                     &fingerprint(&(&next.prefs.mode, &next.prefs.rules))[..32]
                 ),
-                name: "Текущие настройки Candy".into(),
+                name: "Текущие настройки Atomic Agent".into(),
                 rules: next.prefs.rules.clone(),
                 base_mode: next.prefs.mode.clone(),
             };

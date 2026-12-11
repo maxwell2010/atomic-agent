@@ -1,11 +1,11 @@
-name: Published Candy clean-profile CLI smoke
+name: Published Atomic Agent clean-profile CLI smoke
 on:
   workflow_dispatch:
     inputs:
       version:
         description: Published stable version to verify (CLI only)
         required: true
-        default: '0.4.4'
+        default: '0.4.5'
         type: string
 permissions:
   contents: read

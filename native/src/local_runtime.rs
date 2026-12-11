@@ -353,7 +353,7 @@ impl StartupLock {
             let wait = WaitForSingleObject(h, 310000);
             if wait != 0 && wait != 0x80 {
                 CloseHandle(h);
-                return Err("Другой Candy запускает runtime; повторите позже".into());
+                return Err("Другой Atomic Agent запускает runtime; повторите позже".into());
             }
             Ok(Self(h))
         }

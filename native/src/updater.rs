@@ -1,4 +1,4 @@
-//! Native Candy updater. Public release metadata; publisher-signed archive only.
+//! Native Atomic Agent updater. Public release metadata; publisher-signed archive only.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{blocking::Client, redirect::Policy, Url};
 use rsa::{
@@ -99,7 +99,7 @@ enum FetchKind {
 fn request(client: &Client, url: Url, kind: FetchKind) -> reqwest::blocking::RequestBuilder {
     client
         .get(url)
-        .header("User-Agent", "Candy-Native-Updater/1")
+        .header("User-Agent", "AtomicAgent-Native-Updater/1")
         .header(
             "Accept",
             match kind {
@@ -187,7 +187,7 @@ fn trusted(
         || m.archive.bytes == 0
         || m.archive.bytes > MAX_EXE
     {
-        return Err("Подписанный manifest не соответствует Candy Windows x64".into());
+        return Err("Подписанный manifest не соответствует Atomic Agent Windows x64".into());
     }
     version(&m.version)?;
     Ok(m)
@@ -332,7 +332,7 @@ fn check_with_current(data: &Path, current: &str) -> Result<String, String> {
     }
     let v = r.tag_name.strip_prefix('v').ok_or("Неверный тег релиза")?;
     if version(v)? <= version(current)? {
-        return Ok("Candy уже обновлена".into());
+        return Ok("Atomic Agent уже обновлён".into());
     }
     // A publisher may move latest back to an older stable release. Only a fully
     // signature/archive/binary-verified local stage is a trusted high-water mark.
@@ -340,7 +340,7 @@ fn check_with_current(data: &Path, current: &str) -> Result<String, String> {
         v,
         staged_with_current(data, current).ok().flatten().as_deref(),
     )? {
-        return Ok("Уже подготовлена эта или более новая проверенная версия Candy".into());
+        return Ok("Уже подготовлена эта или более новая проверенная версия Atomic Agent".into());
     }
     let prefix = format!("AtomicAgent-{v}-windows-x64");
     let asset = |name: &str, limit: u64| -> Result<Vec<u8>, String> {
@@ -348,7 +348,7 @@ fn check_with_current(data: &Path, current: &str) -> Result<String, String> {
             .assets
             .iter()
             .find(|x| x.name == name)
-            .ok_or("В релизе нет подписанных файлов Candy")?;
+            .ok_or("В релизе нет подписанных файлов Atomic Agent")?;
         let allowed_prefix = format!("https://api.github.com/repos/{REPO}/releases/assets/");
         if a.size == 0
             || a.size > limit
@@ -383,7 +383,7 @@ fn check_with_current(data: &Path, current: &str) -> Result<String, String> {
         &serde_json::to_vec_pretty(&pointer).map_err(|e| e.to_string())?,
     )?;
     Ok(format!(
-        "Проверена подпись и подготовлена Candy {v}. Обновление запускается при следующем старте."
+        "Проверена подпись и подготовлен Atomic Agent {v}. Обновление запускается при следующем старте."
     ))
 }
 fn keep_prepared(incoming: &str, verified_exe: Option<&Path>) -> Result<bool, String> {
@@ -476,7 +476,7 @@ pub fn dispatch(data: &Path) -> Result<bool, String> {
                     .map_err(|_| "Каталог данных не найден")?,
             )
             .spawn()
-            .map_err(|e| format!("Не удалось запустить обновлённую Candy: {e}"))?;
+            .map_err(|e| format!("Не удалось запустить обновлённый Atomic Agent: {e}"))?;
         Ok(true)
     } else {
         Ok(false)
@@ -507,7 +507,7 @@ mod tests {
             assert_eq!(built.headers().get("Accept").unwrap(), accept);
             assert_eq!(
                 built.headers().get("User-Agent").unwrap(),
-                "Candy-Native-Updater/1"
+                "AtomicAgent-Native-Updater/1"
             );
             assert!(!built.headers().contains_key("Authorization"));
         }

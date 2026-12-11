@@ -70,16 +70,16 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let path = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR")).join("candy.ico");
-    fs::write(&path, ico()).expect("Write generated Candy icon");
+    let path = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR")).join("atomic-agent.ico");
+    fs::write(&path, ico()).expect("Write generated Atomic Agent icon");
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon(path.to_str().expect("UTF-8 build output path"))
-        .set("ProductName", "Candy")
-        .set("FileDescription", "Candy desktop AI")
+        .set("ProductName", "Atomic Agent")
+        .set("FileDescription", "Atomic Agent desktop AI")
         .set("CompanyName", "MintCandy")
-        .set("InternalName", "Candy")
-        .set("OriginalFilename", "Candy.exe");
+        .set("InternalName", "AtomicAgent")
+        .set("OriginalFilename", "Atomic Agent.exe");
     // Cross-compiling from Linux: use the target-prefixed MinGW resource tools.
     // Native MSVC builds retain winresource's Windows SDK discovery.
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu")
@@ -92,5 +92,5 @@ fn main() {
     }
     resource
         .compile()
-        .expect("Embed Candy icon and version resource");
+        .expect("Embed Atomic Agent icon and version resource");
 }

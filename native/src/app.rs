@@ -51,12 +51,11 @@ struct EvidenceView<'a> {
 }
 fn evidence_view(text: &str) -> Option<EvidenceView<'_>> {
     const DELIMITER: &str = "\n\n---\n\n**Ответ модели (может содержать неточности):**\n\n";
-    const NO_TOOLS:&str="**Проверка действий Candy:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.";
+    const NO_TOOLS:&str="**Проверка действий Atomic Agent:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.";
     let (evidence, model) = if let Some(parts) = text.split_once(DELIMITER) {
         parts
-    } else if text.starts_with("**Проверенные файлы Candy**\n\n") {
-        let marker = "\n\n**Журнал инструментов Candy**\n\n";
-        let index = text.rfind(marker)?;
+    } else if text.starts_with("**Проверенные файлы Atomic Agent**\n\n") || text.starts_with("**Проверенные файлы Candy**\n\n") {
+        let index = text.rfind("\n\n**Журнал инструментов Atomic Agent**\n\n").or_else(|| text.rfind("\n\n**Журнал инструментов Candy**\n\n"))?;
         (&text[index + 2..], &text[..index])
     } else {
         return None;
@@ -65,8 +64,9 @@ fn evidence_view(text: &str) -> Option<EvidenceView<'_>> {
         .split_once("\n\n**Сообщение приложения:** ")
         .map(|(a, b)| (a, Some(b)))
         .unwrap_or((evidence, None));
-    if evidence.starts_with(NO_TOOLS) {
-        let suffix = evidence.strip_prefix(NO_TOOLS)?;
+    const LEGACY_NO_TOOLS: &str = "**Проверка действий Candy:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.";
+    if evidence.starts_with(NO_TOOLS) || evidence.starts_with(LEGACY_NO_TOOLS) {
+        let suffix = evidence.strip_prefix(NO_TOOLS).or_else(|| evidence.strip_prefix(LEGACY_NO_TOOLS))?;
         if !suffix.is_empty() && !suffix.starts_with("\n\n**Сообщение приложения:** ")
         {
             return None;
@@ -85,7 +85,8 @@ fn evidence_view(text: &str) -> Option<EvidenceView<'_>> {
         });
     }
     let counts = evidence
-        .strip_prefix("**Журнал инструментов Candy**\n\n")?
+        .strip_prefix("**Журнал инструментов Atomic Agent**\n\n")
+        .or_else(|| evidence.strip_prefix("**Журнал инструментов Candy**\n\n"))?
         .split_once("\n\n")?
         .0;
     let counts = counts.strip_prefix("Подтверждённые изменения файлов: ")?;
@@ -1483,9 +1484,9 @@ impl CandyApp {
                                     .frame(false),
                                 ),
                             ),
-                            "О Candy от MintCandy",
+                            "О Atomic Agent",
                         )
-                        .on_hover_text("Candy от MintCandy")
+                        .on_hover_text("Atomic Agent")
                         .clicked()
                         {
                             self.panel = Panel::About;
@@ -1533,8 +1534,10 @@ impl CandyApp {
                 ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Candy").size(19.0).strong());
-                    ui.label(RichText::new("от MintCandy").small().weak());
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Atomic Agent").size(19.0).strong());
+                        ui.label(RichText::new("от MintCandy").small().weak());
+                    });
                 });
                 ui.add_space(12.0);
                 if ui
@@ -1728,7 +1731,7 @@ impl CandyApp {
                                 if self.bootstrap_rx.is_some() { "Запускается локальная модель. Ожидаю готовности сервера" } else if self.cancel.load(Ordering::Relaxed) { "Остановка запрошена; ожидаю текущую операцию" } else { self.logs
                                     .last()
                                     .map(String::as_str)
-                                    .unwrap_or("Candy работает") },
+                                    .unwrap_or("Atomic Agent работает") },
                             )
                             .truncate(),
                         );
@@ -1755,7 +1758,7 @@ impl CandyApp {
                                         .id_salt("composer-input")
                                         .frame(false)
                                         .char_limit(262144)
-                                        .hint_text("Поручите задачу Candy")
+                                        .hint_text("Поручите задачу Atomic Agent")
                                         .desired_rows(2)
                                         .desired_width(ui.available_width()),
                                 );
@@ -2006,7 +2009,7 @@ impl CandyApp {
                         if messages.is_empty() {
                             ui.add_space((ui.available_height() * 0.2).min(60.0));
                             ui.heading("С чем помочь?");
-                            ui.label("Проекты, код и сайты - в собственном приложении Candy.");
+                            ui.label("Проекты, код и сайты - в собственном приложении Atomic Agent.");
                         }
                         for (index, m) in messages.iter().enumerate() {
                             ui.add_space(16.0);
@@ -2053,9 +2056,9 @@ impl CandyApp {
         let window_height = (viewport.height() - 100.0).max(260.0);
         match self.panel {
             Panel::Welcome => {
-                egui::Window::new("Добро пожаловать в Candy").default_width(620.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{
+                egui::Window::new("Добро пожаловать в Atomic Agent").default_width(620.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{
                     ui.heading("Выберите, с чего начать");
-                    ui.label("Candy - нативный клиент. Для ответов нужен готовый OpenAI-совместимый сервер модели. Модели, Docker и Chromium автоматически не устанавливаются.");
+                    ui.label("Atomic Agent - нативный клиент. Для ответов нужен готовый OpenAI-совместимый сервер модели. Модели, Docker и Chromium автоматически не устанавливаются.");
                     ui.horizontal_wrapped(|ui|{
                         if ui.button("Подключить сервер модели").clicked(){self.welcome_connect=true;}
                         if ui.button("Только файлы").clicked(){self.choose_files_only();}
@@ -2079,7 +2082,7 @@ impl CandyApp {
                 });
             }
             Panel::Settings => {
-                egui::Window::new("Настройки Candy")
+                egui::Window::new("Настройки Atomic Agent")
                     .open(&mut open)
                     .default_width(620.0_f32.min(window_width))
                     .max_width(window_width)
@@ -2185,7 +2188,7 @@ impl CandyApp {
                                     &mut self.settings.auto_updates,
                                     "Проверять подписанные обновления",
                                 );
-                                ui.checkbox(&mut self.settings.auto_start_local,"Запускать зарегистрированную локальную модель при открытии Candy");
+                                ui.checkbox(&mut self.settings.auto_start_local,"Запускать зарегистрированную локальную модель при открытии Atomic Agent");
                                 if ui.add_enabled(self.bootstrap_rx.is_none() && self.rx.is_none() && local_runtime::configured(&self.data,&self.state.config.provider),egui::Button::new("Запустить локальную модель сейчас")).clicked(){self.start_local_runtime();}
                                 ui.label(&self.update_status);
                                 if ui
@@ -2461,7 +2464,7 @@ impl CandyApp {
                 egui::Window::new("Запуск и проверка проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{ui.label(format!("Проект: {}",self.project().unwrap_or_else(||"сначала выберите проект".into())));ui.label("Код исполняется в изолированной копии через локальный шлюз инструментов.");ui.label(&self.gateway_status);ui.horizontal_wrapped(|ui|{egui::ComboBox::from_id_salt("runtime").selected_text(&self.run_runtime).show_ui(ui,|ui|{for x in["python","node","typescript","go","rust"]{ui.selectable_value(&mut self.run_runtime,x.into(),x);}});egui::ComboBox::from_id_salt("run-task").selected_text(&self.run_task).show_ui(ui,|ui|{for x in["check","test","script"]{ui.selectable_value(&mut self.run_task,x.into(),x);}});ui.add(egui::TextEdit::singleline(&mut self.run_entry).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width()));});if ui.add_enabled(self.rx.is_none()&&self.gateway_runner&&self.project().is_some(),egui::Button::new("Запустить проверку")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("run",json!({"runtime":self.run_runtime,"task":self.run_task,"project":self.project(),"entry":self.run_entry,"args":[]}));}egui::ScrollArea::vertical().max_height(400.0).show(ui,|ui|{ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
             }
             Panel::About => {
-                egui::Window::new("Candy от MintCandy").open(&mut open).default_width(500.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).show(ctx,|ui|{ui.heading("Candy");ui.label(format!("Нативное приложение на Rust · v{}",env!("CARGO_PKG_VERSION")));ui.label("Интерфейс работает в своём окне, без HTML, WebView и профиля пользовательского браузера.");ui.label("Экосистема MintCandy");ui.horizontal_wrapped(|ui|{for domain in["https://mintcandy.pro","https://mintcandy.ru"]{if ui.button(domain).clicked(){self.browser_url=domain.into();self.panel=Panel::Browser;}}});ui.label("Модель, папка проектов и шлюз инструментов меняются в настройках. Чаты, правила и сессии сохраняются отдельно от файлов приложения.");});
+                egui::Window::new("Atomic Agent").open(&mut open).default_width(500.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).show(ctx,|ui|{ui.heading("Atomic Agent");ui.label(format!("Нативное приложение на Rust · v{}",env!("CARGO_PKG_VERSION")));ui.label("Интерфейс работает в своём окне, без HTML, WebView и профиля пользовательского браузера.");ui.label("Экосистема MintCandy");ui.horizontal_wrapped(|ui|{for domain in["https://mintcandy.pro","https://mintcandy.ru"]{if ui.button(domain).clicked(){self.browser_url=domain.into();self.panel=Panel::Browser;}}});ui.label("Модель, папка проектов и шлюз инструментов меняются в настройках. Чаты, правила и сессии сохраняются отдельно от файлов приложения.");});
             }
             Panel::None => {}
         }
@@ -3187,7 +3190,7 @@ mod checkpoint_ui_tests {
     }
     #[test]
     fn app_only_warning_is_plain_visible_once_without_empty_model_placeholder() {
-        let text="**Проверка действий Candy:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.\n\n**Сообщение приложения:** Проверьте SDK\\_fixture\\.md\n\n---\n\n**Ответ модели (может содержать неточности):**\n\nМодель не вернула текст";
+        let text="**Проверка действий Atomic Agent:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.\n\n**Сообщение приложения:** Проверьте SDK\\_fixture\\.md\n\n---\n\n**Ответ модели (может содержать неточности):**\n\nМодель не вернула текст";
         let view = evidence_view(text).unwrap();
         assert!(!view.evidence.contains("Сообщение приложения"));
         assert_eq!(
@@ -3629,7 +3632,7 @@ mod compact_layout_tests {
     use super::*;
     const DELIMITER: &str = "\n\n---\n\n**Ответ модели (может содержать неточности):**\n\n";
     fn ledger(errors: usize) -> String {
-        format!("**Журнал инструментов Candy**\n\nПодтверждённые изменения файлов: 1. Завершённые запуски: 0. Чтение данных: 1. Ошибки/отказы: {}.\n\n{}",errors,"- Файлы: чтение: проверено\n".repeat(40))
+        format!("**Журнал инструментов Atomic Agent**\n\nПодтверждённые изменения файлов: 1. Завершённые запуски: 0. Чтение данных: 1. Ошибки/отказы: {}.\n\n{}",errors,"- Файлы: чтение: проверено\n".repeat(40))
     }
     fn app(ctx: &egui::Context) -> CandyApp {
         let mut s = State::default();
@@ -3661,7 +3664,7 @@ mod compact_layout_tests {
     #[test]
     fn evidence_presentation_splits_only_the_first_anchored_delimiter() {
         let nested = format!(
-            "Модель цитирует **Журнал инструментов Candy**{}это часть её текста",
+            "Модель цитирует **Журнал инструментов Atomic Agent**{}это часть её текста",
             DELIMITER
         );
         let raw = format!("{}{}{}", ledger(2), DELIMITER, nested);
@@ -3674,18 +3677,28 @@ mod compact_layout_tests {
         note.push_str("\n\n**Сообщение приложения:** HTTP 500");
         let noted = format!("{}{}text", note, DELIMITER);
         assert!(evidence_view(&noted).unwrap().warning);
-        let no_tools=format!("**Проверка действий Candy:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.{}Обычный ответ",DELIMITER);
+        let no_tools=format!("**Проверка действий Atomic Agent:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.{}Обычный ответ",DELIMITER);
         let view = evidence_view(&no_tools).unwrap();
         assert_eq!(view.summary, "Без действий");
         assert!(!view.warning);
     }
     #[test]
+    fn historical_candy_messages_still_render_without_rewriting_history() {
+        let old = format!("{}{}старый ответ", ledger(0).replace("Atomic Agent", "Candy"), DELIMITER);
+        assert_eq!(evidence_view(&old).unwrap().model, "старый ответ");
+        let summary = "**Проверенные файлы Candy**\n\nREPORT.md сохранён.";
+        let generated = format!("{}\n\n{}", summary, ledger(0).replace("Atomic Agent", "Candy"));
+        assert_eq!(evidence_view(&generated).unwrap().model, summary);
+        let no_tools = format!("**Проверка действий Candy:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.{}старый ответ", DELIMITER);
+        assert_eq!(evidence_view(&no_tools).unwrap().summary, "Без действий");
+    }
+    #[test]
     fn verified_artifact_summary_keeps_trailing_journal_collapsed() {
-        let summary = "**Проверенные файлы Candy**\n\nREPORT.md сохранён и прочитан.";
+        let summary = "**Проверенные файлы Atomic Agent**\n\nREPORT.md сохранён и прочитан.";
         let raw = format!("{}\n\n{}", summary, ledger(0));
         let view = evidence_view(&raw).unwrap();
         assert_eq!(view.model, summary);
-        assert!(view.evidence.starts_with("**Журнал инструментов Candy**"));
+        assert!(view.evidence.starts_with("**Журнал инструментов Atomic Agent**"));
         assert_eq!(view.summary, "Действия · операций: 2");
         assert!(!view.warning);
         assert!(evidence_view(&format!("Цитата: {}",raw)).is_none());
@@ -3886,7 +3899,7 @@ mod compact_layout_tests {
             for name in [
                 "Браузер сайта",
                 "Запуск кода",
-                "О Candy от MintCandy",
+                "О Atomic Agent",
                 "Инструменты и сессия",
                 "Инструменты чата",
                 if busy {

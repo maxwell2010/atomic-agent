@@ -95,7 +95,7 @@ fn separated(workspace: &Path, protected: &[PathBuf]) -> Result<(), String> {
     let workspace = resolved(workspace)?;
     for root in protected {
         if overlap(&workspace, &resolved(root)?) {
-            return Err("Рабочая папка пересекается с данными или программами Candy и установленных служб. Выберите отдельную папку проектов".into());
+            return Err("Рабочая папка пересекается с данными или программами Atomic Agent и установленных служб. Выберите отдельную папку проектов".into());
         }
     }
     Ok(())
@@ -143,11 +143,11 @@ fn legacy_paths(profile: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 pub fn validate(workspace: &str, data: &Path) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|_| "Не удалось определить папку Candy")?;
+    let exe = std::env::current_exe().map_err(|_| "Не удалось определить папку Atomic Agent")?;
     let mut protected = vec![
         data.to_owned(),
         exe.parent()
-            .ok_or("Не удалось определить папку Candy")?
+            .ok_or("Не удалось определить папку Atomic Agent")?
             .to_owned(),
     ];
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {

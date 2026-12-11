@@ -53,7 +53,7 @@ fn main() -> eframe::Result<()> {
             .map(PathBuf::from)
             .unwrap_or_else(|| data.clone())
             .join("Documents")
-            .join("Candy Projects")
+            .join("Atomic Agent Projects")
             .to_string_lossy()
             .to_string();
     }
@@ -86,7 +86,7 @@ fn main() -> eframe::Result<()> {
     }
     if args.iter().any(|a| a == "--self-check") {
         let health = api::health(&initial.config);
-        let report = serde_json::json!({"native":true,"version":env!("CARGO_PKG_VERSION"),"chats":initial.chats.len(),"snapshots":initial.snapshots.len(),"trash":initial.trash.len(),"profiles":initial.prefs.profiles.len(),"workspace":initial.config.workspace,"provider_ok":health.is_ok(),"provider_configured":!initial.config.provider.trim().is_empty(),"gateway_configured":!initial.config.gateway.trim().is_empty(),"setup_complete":initial.config.setup_complete,"browser_profile":"none"});
+        let report = serde_json::json!({"application":"Atomic Agent","native":true,"version":env!("CARGO_PKG_VERSION"),"chats":initial.chats.len(),"snapshots":initial.snapshots.len(),"trash":initial.trash.len(),"profiles":initial.prefs.profiles.len(),"workspace":initial.config.workspace,"provider_ok":health.is_ok(),"provider_configured":!initial.config.provider.trim().is_empty(),"gateway_configured":!initial.config.gateway.trim().is_empty(),"setup_complete":initial.config.setup_complete,"browser_profile":"none"});
         if let Some(path) = value("--report") {
             let _ = std::fs::write(path, report.to_string());
         }
@@ -116,12 +116,12 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     if let Err(error) = eframe::run_native(
-        "Candy от MintCandy",
+        "Atomic Agent",
         options,
         Box::new(move |cc| Ok(Box::new(app::CandyApp::new(cc, data, initial)))),
     ) {
         startup_error(&format!(
-            "Не удалось открыть окно Candy. Проверьте графический драйвер.\n{error}"
+            "Не удалось открыть окно Atomic Agent. Проверьте графический драйвер.\n{error}"
         ));
     }
     Ok(())
@@ -144,11 +144,11 @@ fn startup_error(text: &str) {
             .encode_wide()
             .chain(Some(0))
             .collect();
-        let title: Vec<u16> = "Candy".encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = "Atomic Agent".encode_utf16().chain(Some(0)).collect();
         unsafe {
             MessageBoxW(std::ptr::null_mut(), message.as_ptr(), title.as_ptr(), 0x10);
         }
     }
     #[cfg(not(windows))]
-    eprintln!("Candy: {text}");
+    eprintln!("Atomic Agent: {text}");
 }
