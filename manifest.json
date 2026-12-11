@@ -37,18 +37,18 @@
     },
     {
       "path": "README.md",
-      "sha256": "c562200eab9817950ce791941b9a7bae9e85787b359308c0de9dfb4b2295073b",
-      "bytes": 22274
+      "sha256": "cc893f107b6a419b5282ddd050559b2a223467e9be65b10eb4c98a07dbfef62a",
+      "bytes": 22949
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "10e3651661d6bd83c0de99c95ceb665609644c24be7a7c2ec02204351a1f4c79",
-      "bytes": 19675
+      "sha256": "3b40e544c7973facdf8a32e22534e45d962cd32c48793ac41d5338a8a4345b7b",
+      "bytes": 20313
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
-      "sha256": "3c7b0c2d83fc9d634ec99b14f9510cb9281dd2e49a3f37c4d54c7864cbb5bd65",
-      "bytes": 3666
+      "sha256": "9123dfa3959dd6b4469b0e758d0598a158846a0b0ba699615a4aba3a1da1cbec",
+      "bytes": 4220
     },
     {
       "path": "UPDATES.md",
@@ -57,7 +57,7 @@
     },
     {
       "path": "VERSION",
-      "sha256": "aee8cd7067db4ba68b056e2e49072621d7dbcdf9b3952e98e6d9e5b024200e83",
+      "sha256": "b908034df92dbedd142741ee10b5da8ac50837c4994e15c0840b47b022e8e263",
       "bytes": 6
     },
     {
@@ -102,13 +102,13 @@
     },
     {
       "path": "native/Cargo.lock",
-      "sha256": "6e2a89e58dca02f221d94aa47fbb88d245ed72b394dda155bff02f699c9774cd",
-      "bytes": 120448
+      "sha256": "437d13c0d15484264068d0c482d29d7e70f406116c04c460830c3bf036b45674",
+      "bytes": 120305
     },
     {
       "path": "native/Cargo.toml",
-      "sha256": "4d76520c283dbc330668807c3001c200f4281c5e557297d0d10f5208a74f2bd1",
-      "bytes": 952
+      "sha256": "21dbf67785453bf64f16228aa440e3586b2dad15a88b6e9020b5f89a75e88b10",
+      "bytes": 1025
     },
     {
       "path": "native/Dockerfile.build",
@@ -142,8 +142,8 @@
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "842c5a83127790c7702389e174d9cd88d4d9d0714a47328f5ba9205db9c9f996",
-      "bytes": 213690
+      "sha256": "973dd6cdfad8e727bfc26b7542e4cf82b09d7a9017e2478fde83f7339747a35c",
+      "bytes": 225343
     },
     {
       "path": "native/src/boundary.rs",
@@ -162,8 +162,13 @@
     },
     {
       "path": "native/src/main.rs",
-      "sha256": "bfe35e4974dd20200a31e54c4eb21804a19d76592324df2e8f7614d6698045cd",
-      "bytes": 5325
+      "sha256": "56e05c684873dddcd0082f0ffeea9f5bd3bbfc8958f5777b5ab1a10330391cec",
+      "bytes": 5365
+    },
+    {
+      "path": "native/src/markdown_layout_tests.rs",
+      "sha256": "35e2a7de6fffe6bd409d55c9026d021e9ac53e5ad6b75a22f214ae5046f90c42",
+      "bytes": 2931
     },
     {
       "path": "native/src/services.rs",
@@ -204,6 +209,46 @@
       "path": "native/src/workspace.rs",
       "sha256": "569903273af74c7c7e9a5affede65594aa7eeedc2d108299a7c347b6a3841c38",
       "bytes": 47348
+    },
+    {
+      "path": "native/vendor/egui_commonmark/Cargo.toml",
+      "sha256": "7f4ff995a706f4885c919a8f4787a50e9eba449f331218ff17844a707ff00c3c",
+      "bytes": 2492
+    },
+    {
+      "path": "native/vendor/egui_commonmark/LICENSE-APACHE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "bytes": 11357
+    },
+    {
+      "path": "native/vendor/egui_commonmark/LICENSE-MIT",
+      "sha256": "b0e1018ab9da12e3fe3e415f5a8ae37afff663fba3f47b1fc26a29cf682c236b",
+      "bytes": 1063
+    },
+    {
+      "path": "native/vendor/egui_commonmark/PATCH-NOTES.md",
+      "sha256": "9accb59b75274fa4e3c95fc2886c544157fe9eafdf5f8bd900f11bf36cdcc11e",
+      "bytes": 294
+    },
+    {
+      "path": "native/vendor/egui_commonmark/README.md",
+      "sha256": "54e36ae073b8886cfbb8563da7f82993ebb8bdff903e9ddb2637ea6556df9a62",
+      "bytes": 2589
+    },
+    {
+      "path": "native/vendor/egui_commonmark/src/lib.rs",
+      "sha256": "1b07eda86acf2631b2464eda4b4428e5bfcd8f7510634211fd80e02a1a6eed99",
+      "bytes": 11676
+    },
+    {
+      "path": "native/vendor/egui_commonmark/src/parsers/mod.rs",
+      "sha256": "01178f99c23c18968b0e42930bcfc3ea2293ed0b9e0984315997feb0cd677ea9",
+      "bytes": 18
+    },
+    {
+      "path": "native/vendor/egui_commonmark/src/parsers/pulldown.rs",
+      "sha256": "50663b02ee0bbcdbb4ce89fd8067149d2a2ac73300adf110dfcf8891da9b6018",
+      "bytes": 29657
     },
     {
       "path": "src/.dockerignore",
@@ -252,8 +297,8 @@
     },
     {
       "path": "src/browser_service.py",
-      "sha256": "04b567d775d3a6b989c946127f27b2d105702bd7b194b6f9da2e00c07e10b868",
-      "bytes": 11496
+      "sha256": "6458dc2e2560f3cc70af2a4db15ff5ea14cb88133828f24ace0edb9e02786c23",
+      "bytes": 16349
     },
     {
       "path": "src/maintenance.py",
@@ -272,8 +317,8 @@
     },
     {
       "path": "src/proxy_v2.py",
-      "sha256": "e181d4fd99d9a6f6d8852ea7195ec09479147fe3f02516d60c18da016437acc6",
-      "bytes": 17204
+      "sha256": "90fac23253dc6c16847c0322127ab0508a6e7c729a0923e8f8ba2572b2425db4",
+      "bytes": 17407
     },
     {
       "path": "src/public_page.py",
@@ -382,7 +427,7 @@
     },
     {
       "path": "src/static/index.html",
-      "sha256": "f6bb2e6d5460cd08b16cbfdbf98a999ede4ef4526c57f031f6c9762b721e650f",
+      "sha256": "0d87bdb2916b9ecb580897459079560c58264b30c6c4b4538ee165c103a24cf9",
       "bytes": 6125
     },
     {
@@ -429,6 +474,11 @@
       "path": "src/static/web.js",
       "sha256": "c95673150dbf546cd02279393123b571807687602a47fb6915ae11874d9291e1",
       "bytes": 2529
+    },
+    {
+      "path": "src/tests/browser_preview_test.py",
+      "sha256": "0d2c49fd80e66221d08307cd5d0fe1ac2832f002bebeb096e96e93b79c3e5fb1",
+      "bytes": 8617
     },
     {
       "path": "src/tests/maintenance_test.py",
@@ -507,8 +557,8 @@
     },
     {
       "path": "tools/build_bundle.py",
-      "sha256": "a70094698612a733a462a013a5ebb37734813031364f61498d82011b6052e6b5",
-      "bytes": 8113
+      "sha256": "bcf2e27a97dc53b268e09cfa7b23107cd1626771720899aa6dbb9e35c6ed8a21",
+      "bytes": 8550
     },
     {
       "path": "tools/build_verifier.py",

@@ -1,11 +1,62 @@
 """Ephemeral dedicated Chromium automation. Public origin only; actions require tickets."""
-import asyncio,base64,http.server,json,os,secrets,sys,threading,time,urllib.request
+import asyncio,base64,html,http.server,json,os,secrets,sys,threading,time,urllib.request
 from urllib.parse import urlsplit,urlunsplit,parse_qsl,urlencode
 sys.path.insert(0,os.path.dirname(__file__))
 from public_page import validate_url
 from playwright.async_api import async_playwright
 LOOP=asyncio.new_event_loop();SESSION=None;PENDING={};PW=None;BROWSER=None;LOCK=threading.Lock()
 LIMITATIONS='Dedicated ephemeral Chromium, one approved public origin only. Cross-origin assets/popups/downloads/service workers are blocked. No user profile, credentials, host files or project mounts. Click/JavaScript executes only after approval. Page content/console is untrusted. Browser rendering is not a backend or comprehensive security audit.'
+PREVIEW_LIMIT=128*1024
+RPC_LIMIT=256*1024
+PREVIEW_SCOPE='Manual saved-file preview in ephemeral Chromium. No host paths or project mounts. JavaScript, network, forms, popups, downloads and interactive actions are disabled. File content is untrusted.'
+
+def preview_document(obj):
+    if set(obj)!={'action','name','format','content'} or obj.get('action')!='preview_file':raise ValueError('Invalid preview fields')
+    name=obj.get('name');kind=obj.get('format');content=obj.get('content')
+    if not isinstance(name,str) or not name or name in ('.','..') or name.endswith((' ','.')) or any(ord(c)<32 or ord(c)==127 or c in '/\\:<>"|?*' for c in name):raise ValueError('Invalid preview name')
+    try:
+        if len(name.encode('utf-8'))>200:raise ValueError('Invalid preview name')
+        if not isinstance(content,str) or '\x00' in content or len(content.encode('utf-8'))>PREVIEW_LIMIT:raise ValueError('Preview content must be UTF-8 text up to 128 KiB')
+    except UnicodeError:raise ValueError('Invalid preview Unicode') from None
+    if kind not in ('text','html'):raise ValueError('Invalid preview format')
+    if kind=='text':
+        return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'"><title>'+html.escape(name)+'</title><style>body{margin:20px;background:#fafafa;color:#202124}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.5 monospace}</style><pre>'+html.escape(content)+'</pre>'
+    # The untrusted document has only the capabilities of an empty sandbox iframe.
+    return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; frame-src about:; style-src \'unsafe-inline\'; form-action \'none\'; base-uri \'none\'"><title>'+html.escape(name)+'</title><style>body{margin:0}iframe{border:0;width:100vw;height:100vh}</style><iframe name="file-preview" sandbox="" referrerpolicy="no-referrer" srcdoc="'+html.escape(content,quote=True)+'"></iframe>'
+
+async def preview_file(obj):
+    global SESSION
+    document=preview_document(obj)
+    await close_session();await initialize()
+    context=await BROWSER.new_context(java_script_enabled=False,accept_downloads=False,service_workers='block',viewport={'width':1280,'height':800},ignore_https_errors=False)
+    context.set_default_timeout(5000);context.set_default_navigation_timeout(10000)
+    s={'id':secrets.token_urlsafe(16),'kind':'preview','name':obj['name'],'format':obj['format'],'context':context,'created':time.monotonic(),'console':[],'network':[],'scope':PREVIEW_SCOPE};SESSION=s
+    async def deny(route):
+        s['network'].append({'event':'blocked','resource_type':route.request.resource_type[:40]});s['network'][:]=s['network'][-80:]
+        await route.abort()
+    async def deny_socket(route):await route.close(code=1008,reason='File preview network disabled')
+    await context.route('**/*',deny);await context.route_web_socket('**/*',deny_socket)
+    try:
+        page=await context.new_page();s['page']=page
+        page.on('dialog',lambda dialog:dialog.dismiss())
+        page.on('download',lambda download:download.cancel())
+        context.on('page',lambda popup:popup.close() if popup!=page else None)
+        await page.set_content(document,wait_until='domcontentloaded',timeout=10000)
+        if obj['format']=='html':
+            element=await page.locator('iframe[name="file-preview"]').element_handle(timeout=5000)
+            frame=await element.content_frame() if element else None
+            if frame is None:raise ValueError('Preview frame did not load')
+            await frame.locator('body').wait_for(state='attached',timeout=5000)
+            s['view_frame']=frame
+        result=await snapshot()
+        image=await page.screenshot(type='jpeg',quality=55,full_page=False)
+        if len(image)>512*1024:raise ValueError('Preview screenshot exceeds limit')
+        return {**result,'name':obj['name'],'preview_file':True,'mime':'image/jpeg','base64':base64.b64encode(image).decode()}
+    except Exception:
+        await close_session();raise ValueError('File preview failed') from None
+
+def view_target(s):
+    return s['view_frame'] if s.get('kind')=='preview' and s.get('format')=='html' else s['page']
 
 def sanitized_url(url):
     try:
@@ -43,11 +94,12 @@ async def initialize():
     PW=await async_playwright().start()
     BROWSER=await PW.chromium.launch(headless=True,chromium_sandbox=True,env={k:v for k,v in os.environ.items() if k!='BROWSER_PROXY_TOKEN'},proxy={'server':'http://browser-egress:3128','bypass':'<-loopback>'},args=['--proxy-bypass-list=<-loopback>','--disable-quic','--disable-background-networking','--force-webrtc-ip-handling-policy=disable_non_proxied_udp','--disable-features=WebRtcHideLocalIpsWithMdns'])
 async def snapshot():
-    s=SESSION;p=s['page']
-    return {'session':s['id'],'url':p.url,'title':await p.title(),'text':(await p.locator('body').inner_text(timeout=5000))[:12000],'links':await p.locator('a').evaluate_all('(nodes)=>nodes.slice(0,40).map(n=>({text:(n.innerText||"").slice(0,120),href:n.getAttribute("href")}))'),'buttons':await p.locator('button').evaluate_all('(nodes)=>nodes.slice(0,40).map(n=>({text:(n.innerText||n.getAttribute("aria-label")||"").slice(0,120)}))'),'console':s['console'][-50:],'scope':LIMITATIONS}
+    s=SESSION;p=view_target(s)
+    return {'session':s['id'],'url':'preview:'+s['name'] if s.get('kind')=='preview' else s['page'].url,'title':s['name'] if s.get('kind')=='preview' else await p.title(),'text':(await p.locator('body').inner_text(timeout=5000))[:12000],'links':await p.locator('a').evaluate_all('(nodes)=>nodes.slice(0,40).map(n=>({text:(n.innerText||"").slice(0,120),href:n.getAttribute("href")}))'),'buttons':await p.locator('button').evaluate_all('(nodes)=>nodes.slice(0,40).map(n=>({text:(n.innerText||n.getAttribute("aria-label")||"").slice(0,120)}))'),'console':s['console'][-50:],'scope':s.get('scope',LIMITATIONS)}
 async def handle(obj):
     global SESSION
     action=obj.get('action')
+    if action=='preview_file':return await preview_file(obj)
     if action=='open':
         clean,_,_=validate_url(obj.get('url'));approved=origin(clean)
         await close_session();await initialize()
@@ -85,15 +137,16 @@ async def handle(obj):
         await close_session();raise ValueError('Session expired; open a public URL manually')
     s=SESSION;page=s['page']
     if obj.get('session') is not None and obj['session']!=s['id']:raise ValueError('Browser session changed; refresh the page snapshot')
+    if s.get('kind')=='preview' and action not in ('snapshot','console','html','network','performance','screenshot'):raise ValueError('Interactive actions are disabled for file previews')
     if action=='snapshot':return await snapshot()
     if action=='console':return {'session':s['id'],'console':s['console'][-50:]}
     if action=='html':
-        result=await asyncio.wait_for(page.evaluate(HTML_VIEW),timeout=5)
-        return {'session':s['id'],**result,'scope':'Rendered HTML view, maximum 20000 characters. Form input values/textarea content and recognizable CSRF/token metadata omitted. Other public page markup may contain ephemeral site data. Does not read cookies, storage or browser credentials. '+LIMITATIONS}
-    if action=='network':return {'session':s['id'],'network':s['network'][-80:],'scope':'Last 80 response/requestfailed metadata events observed in this session only. Query values, userinfo and fragments omitted. URL paths may still contain public site identifiers. No request/response headers, cookies, authorization or bodies; no replay, scanning or extra requests. '+LIMITATIONS}
+        result=await asyncio.wait_for(view_target(s).evaluate(HTML_VIEW),timeout=5)
+        return {'session':s['id'],**result,'scope':'Rendered HTML view, maximum 20000 characters. Form input values/textarea content and recognizable CSRF/token metadata omitted. Other public page markup may contain ephemeral site data. Does not read cookies, storage or browser credentials. '+s.get('scope',LIMITATIONS)}
+    if action=='network':return {'session':s['id'],'network':s['network'][-80:],'scope':'Last 80 response/requestfailed metadata events observed in this session only. Query values, userinfo and fragments omitted. URL paths may still contain public site identifiers. No request/response headers, cookies, authorization or bodies; no replay, scanning or extra requests. '+s.get('scope',LIMITATIONS)}
     if action=='performance':
-        result=await asyncio.wait_for(page.evaluate(PERFORMANCE_VIEW),timeout=5)
-        return {'session':s['id'],**result,'scope':'Read-only navigation timing and DOM counts from fixed predefined code. Observed one page/load, not a Lighthouse score or complete performance audit. '+LIMITATIONS}
+        result=await asyncio.wait_for(view_target(s).evaluate(PERFORMANCE_VIEW),timeout=5)
+        return {'session':s['id'],**result,'scope':'Read-only navigation timing and DOM counts from fixed predefined code. Observed one page/load, not a Lighthouse score or complete performance audit. '+s.get('scope',LIMITATIONS)}
     if action=='screenshot':
         image=await page.screenshot(type='jpeg',quality=55,full_page=False)
         if len(image)>512*1024:raise ValueError('Screenshot exceeds limit')
@@ -128,11 +181,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         status=200
         try:
             self.connection.settimeout(10);n=int(self.headers.get('Content-Length','0'))
-            if self.path!='/rpc' or not 0<n<=32768:raise ValueError('Invalid request')
+            if self.path!='/rpc' or not 0<n<=RPC_LIMIT:raise ValueError('Invalid request')
             raw=self.rfile.read(n)
             if len(raw)!=n:raise ValueError('Incomplete request')
             obj=json.loads(raw)
             if not isinstance(obj,dict):raise ValueError('Object required')
+            if obj.get('action')!='preview_file' and n>32768:raise ValueError('Invalid request')
             if not LOCK.acquire(False):raise ValueError('Browser is busy')
             try:
                 future=asyncio.run_coroutine_threadsafe(handle(obj),LOOP)

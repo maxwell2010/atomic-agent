@@ -44,7 +44,7 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'Signature verifier build failed'}
           python -B -m unittest discover -s tests -v
           if($LASTEXITCODE -ne 0){throw 'Regression tests failed'}
-          foreach($test in @('runtime_config_test.py','provider_test.py','maintenance_test.py')) {
+          foreach($test in @('runtime_config_test.py','provider_test.py','maintenance_test.py','browser_preview_test.py')) {
             python -B (Join-Path 'src/tests' $test)
             if($LASTEXITCODE -ne 0){throw 'Runtime contract tests failed'}
           }

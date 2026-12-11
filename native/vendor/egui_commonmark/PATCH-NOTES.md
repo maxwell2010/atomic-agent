@@ -1,0 +1,1 @@
+Local patch: suppress the leading paragraph newline only for the first paragraph event of a list item. Preserve later paragraph and nested block handling. Upstream manifest, source and MIT/Apache-2.0 licenses otherwise retained. Geometry regressions are in native/src/markdown_layout_tests.rs.

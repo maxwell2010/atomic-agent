@@ -80,7 +80,9 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                         self.reject(503,'Browser backend is disabled');return
                     browser_conn=http.client.HTTPConnection('browser',8093,timeout=60)
                     try:
-                        browser_conn.request('POST','/rpc',json.dumps(obj).encode(),{'Content-Type':'application/json'})
+                        rpc=json.dumps(obj,ensure_ascii=False).encode('utf-8')
+                        if len(rpc)>(256*1024 if obj.get('action')=='preview_file' else 32768):raise ValueError('Browser request exceeds limit')
+                        browser_conn.request('POST','/rpc',rpc,{'Content-Type':'application/json'})
                         reply=browser_conn.getresponse();data=reply.read(4*1024*1024)
                         self.send_response(reply.status);self.send_header('Content-Type','application/json; charset=utf-8');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','no-store');self.end_headers();self.wfile.write(data);return
                     finally:browser_conn.close()

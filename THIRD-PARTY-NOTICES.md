@@ -18,3 +18,8 @@ The published Windows ZIP additionally includes the official Python 3.14.11 embe
 Native Candy includes Rust library dependencies and embedded egui fonts. `licenses/Rust-dependencies.txt` retains the locked Windows dependency inventory, declared license expressions, full available crate/upstream license notices, the Rust standard-library copyright inventory and Windows GNU runtime notices. This inventory includes conservative build and optional dependencies; it is not a list of libraries proven to be linked. Embedded fonts retain their MIT, OFL-1.1 and Ubuntu-font-1.0 notices. The Rust compiler and Cargo are build tools and are not shipped with Candy.exe. Regenerate and review these notices when Cargo.lock, the target toolchain or bundled fonts change.
 
 No original application license is selected here. The owner should choose it explicitly before public release; upstream licensing does not automatically license newly authored application code.
+
+
+## Исправление отображения списков egui_commonmark
+
+В `native/vendor/egui_commonmark` сохранён исходный `egui_commonmark` 0.20.0 с узким исправлением переноса первого абзаца пункта списка. Оригинальные лицензии MIT и Apache-2.0 включены в этот каталог; описание изменения находится в `PATCH-NOTES.md`. Остальные блоки Markdown используют прежний renderer.

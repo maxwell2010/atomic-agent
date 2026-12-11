@@ -6,7 +6,7 @@ FILES=['.dockerignore','proxy_v2.py','security_guard.py','workspace_server.py','
 STATIC=['index.html','chat.css','manage.css','desktop.css','desktop.js','backup.js','model-picker.js','icons/chat.svg','icons/folder.svg','icons/tools.svg','icons/settings.svg','chat.js','agent.js','runner.js','browser.js','manage.js','easy.js','preferences.js','web.js','markdown.js','project-create.js','runtime-config.js']
 OPTIONAL=[]
 # Fixed native source names only: never recurse into Cargo build output or local state.
-NATIVE_FILES=['native/Cargo.toml','native/Dockerfile.build','native/build.rs','native/src/icon.rs','native/src/main.rs','native/src/types.rs','native/src/task.rs','native/src/state.rs','native/src/streaming.rs','native/src/workspace.rs','native/src/api.rs','native/src/app.rs','native/src/updater.rs','native/src/services.rs','native/src/local_runtime.rs','native/src/boundary.rs','native/src/ui_theme.rs','native/assets/phosphor/LICENSE','native/assets/phosphor/NOTICE.md']
+NATIVE_FILES=['native/Cargo.toml','native/Dockerfile.build','native/build.rs','native/src/icon.rs','native/src/main.rs','native/src/types.rs','native/src/task.rs','native/src/state.rs','native/src/streaming.rs','native/src/workspace.rs','native/src/api.rs','native/src/app.rs','native/src/updater.rs','native/src/services.rs','native/src/local_runtime.rs','native/src/boundary.rs','native/src/ui_theme.rs','native/src/markdown_layout_tests.rs','native/vendor/egui_commonmark/Cargo.toml','native/vendor/egui_commonmark/LICENSE-APACHE','native/vendor/egui_commonmark/LICENSE-MIT','native/vendor/egui_commonmark/PATCH-NOTES.md','native/vendor/egui_commonmark/README.md','native/vendor/egui_commonmark/src/lib.rs','native/vendor/egui_commonmark/src/parsers/mod.rs','native/vendor/egui_commonmark/src/parsers/pulldown.rs','native/assets/phosphor/LICENSE','native/assets/phosphor/NOTICE.md']
 # Exact public asset bytes only; other binary files remain excluded.
 NATIVE_BINARY={'native/assets/phosphor/Phosphor.ttf':(488636,'06b91e022b7ee899a63efced879392a74f0bacbda54e4467e9f663220d173a10')}
 BLOCKED_SUFFIXES={'.env','.gguf','.safetensors','.bin','.exe','.dll','.log','.png','.jpg','.jpeg','.ico','.zip','.sqlite','.db'}
@@ -55,7 +55,7 @@ def build(source,out):
         payload[relative]=path.read_bytes()
     for path in (META/'licenses').glob('*.txt'):payload['licenses/'+path.name]=path.read_bytes()
     for path in (META/'tests').glob('test_*.py'):payload['tests/'+path.name]=path.read_bytes()
-    for name in ['markdown-security-test.cjs','runtime_config_test.py','provider_test.py','maintenance_test.py','runtime_limits_test.js']:
+    for name in ['markdown-security-test.cjs','runtime_config_test.py','provider_test.py','maintenance_test.py','browser_preview_test.py','runtime_limits_test.js']:
         test=source/'test-results'/name
         if not test.exists():test=source/'tests'/name
         if test.is_file():payload['src/tests/'+name]=clean(test.read_text(encoding='utf-8-sig')).encode('utf-8')

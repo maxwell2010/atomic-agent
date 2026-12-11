@@ -4,6 +4,8 @@ mod app;
 mod boundary;
 mod icon;
 mod local_runtime;
+#[cfg(test)]
+mod markdown_layout_tests;
 mod services;
 mod state;
 mod streaming;

@@ -1,6 +1,6 @@
 [package]
 name = "candy-desktop"
-version = "0.4.6"
+version = "0.4.7"
 edition = "2021"
 publish = false
 
@@ -26,3 +26,6 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[patch.crates-io]
+egui_commonmark = { path = "vendor/egui_commonmark" }

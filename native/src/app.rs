@@ -165,6 +165,22 @@ enum Reply {
     Chat(String, Result<api::ChatOutcome, String>),
     Tool(Result<Value, String>),
 }
+fn saved_preview_payload(root:&str,path:&str)->Result<Value,String>{
+    let value=workspace::tool(root,&json!({"action":"read","path":path}))?;
+    let content=value["content"].as_str().ok_or("Файл не прочитан как UTF-8")?;
+    if content.len()>128*1024{return Err("Для браузера файл должен быть не больше 128 КиБ UTF-8".into());}
+    let name=path.rsplit('/').next().ok_or("Нет имени файла")?;
+    if name.len()>200{return Err("Имя файла для предпросмотра должно быть не длиннее 200 байт UTF-8".into());}
+    let lower=name.to_lowercase();let format=if lower.ends_with(".html")||lower.ends_with(".htm"){"html"}else{"text"};
+    let payload=json!({"action":"preview_file","name":name,"format":format,"content":content});
+    if serde_json::to_vec(&payload).map_err(|_|"Не удалось подготовить файл")?.len()>256*1024{return Err("Файл превышает размер сообщения браузера после кодирования".into());}Ok(payload)
+}
+fn save_file_buffer(root:&str,path:&str,original:&str,content:&str)->Result<(),String>{
+    let current=workspace::tool(root,&json!({"action":"read","path":path}))?;
+    if current["content"].as_str()!=Some(original){return Err("Файл изменился на диске. Откройте свежую версию перед сохранением".into());}
+    let result=workspace::tool(root,&json!({"action":"write","path":path,"content":content}))?;
+    if result["verified"]!=true{return Err("Запись файла не подтверждена".into());}Ok(())
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Panel {
     None,
@@ -215,11 +231,15 @@ pub struct CandyApp {
     import_path: String,
     file_path: String,
     file_content: String,
+    file_loaded: Option<(String,String,String)>,
+    file_editing: bool,
+    file_markdown: bool,
     file_entries: Vec<Value>,
     file_note: String,
     browser_url: String,
     tool_output: String,
     browser_image: Option<egui::TextureHandle>,
+    browser_file_preview: Option<String>,
     run_runtime: String,
     run_entry: String,
     run_task: String,
@@ -297,11 +317,15 @@ impl CandyApp {
             import_path: String::new(),
             file_path: ".".into(),
             file_content: String::new(),
+            file_loaded: None,
+            file_editing: false,
+            file_markdown: true,
             file_entries: vec![],
             file_note: String::new(),
             browser_url: "https://example.com/".into(),
             tool_output: String::new(),
             browser_image: None,
+            browser_file_preview: None,
             run_runtime: "python".into(),
             run_entry: "main.py".into(),
             run_task: "check".into(),
@@ -672,8 +696,12 @@ impl CandyApp {
         if format!("{:x}", Sha256::digest(content.as_bytes())) != expected_hash {
             return Err("Документ изменился после подтверждения. Откройте его через файлы проекта для проверки".into());
         }
+        if self.file_dirty(){return Err("Сначала сохраните или отмените текущую правку файла".into());}
         self.file_path = path.into();
         self.file_content = content.into();
+        self.file_loaded=Some((self.state.config.workspace.clone(),path.into(),content.into()));
+        self.file_editing=false;
+        self.file_markdown=true;
         self.file_note = "Документ свежепрочитан; SHA256 совпал с записью задачи".into();
         self.panel = Panel::Files;
         Ok(())
@@ -740,15 +768,6 @@ impl CandyApp {
                     .truncate(),
             )
             .on_hover_text(current);
-        } else if running {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(if self.cancel.load(Ordering::Relaxed) {
-                    "Остановка запрошена; ожидаю текущую операцию"
-                } else {
-                    "Модель готовит следующий шаг"
-                });
-            });
         }
         let mut recent: Vec<_> = checkpoint
             .evidence
@@ -1030,6 +1049,7 @@ impl CandyApp {
                 }
                 Reply::Tool(result) => match result {
                     Ok(value) => {
+                        if value["preview_file"]==true { self.browser_file_preview=value["name"].as_str().map(str::to_owned);self.browser_url.clear(); }
                         if value.get("message").is_some() {
                             self.refresh_gateway();
                         }
@@ -1119,18 +1139,26 @@ impl CandyApp {
             let _ = tx.send(Reply::Tool(result));
         });
     }
+    fn file_dirty(&self)->bool { self.file_loaded.as_ref().is_some_and(|(_,_,original)|original!=&self.file_content) }
     fn read_files(&mut self) {
-        match workspace::tool(
-            &self.state.config.workspace,
-            &json!({"action":"list","path":self.file_path}),
-        ) {
-            Ok(v) => {
-                self.file_entries = v["entries"].as_array().cloned().unwrap_or_default();
-                self.file_content.clear();
-                self.file_note.clear();
+        if self.file_dirty(){if let Some((_,path,_))=&self.file_loaded{self.file_path=path.clone();}self.file_note="Есть несохранённые изменения. Сохраните или отмените правку перед переходом".into();return;}
+        match workspace::tool(&self.state.config.workspace,&json!({"action":"list","path":self.file_path})) {
+            Ok(v)=>{self.file_entries=v["entries"].as_array().cloned().unwrap_or_default();self.file_content.clear();self.file_loaded=None;self.file_editing=false;self.file_note=if v["truncated"]==true{"Список неполный: показаны первые 500 записей".into()}else{String::new()};},
+            Err(_)=>match workspace::tool(&self.state.config.workspace,&json!({"action":"read","path":self.file_path})){
+                Ok(v)=>{self.file_content=v["content"].as_str().unwrap_or("").into();self.file_loaded=Some((self.state.config.workspace.clone(),self.file_path.clone(),self.file_content.clone()));self.file_editing=false;self.file_markdown=true;self.file_entries.clear();self.file_note="Просмотр сохранённого файла".into();},
+                Err(e)=>{self.file_loaded=None;self.file_content.clear();self.file_entries.clear();self.file_editing=false;self.file_note=e;},
             }
-            Err(e) => self.file_note = e,
         }
+    }
+    fn save_viewed_file(&mut self){
+        if self.rx.is_some()||!self.file_editing{self.file_note="Сохранение доступно только в режиме правки без выполняющейся задачи".into();return;}
+        let Some((root,path,original))=self.file_loaded.clone() else{self.file_note="Сначала откройте файл".into();return;};
+        if root!=self.state.config.workspace||path!=self.file_path{self.file_note="Папка или путь изменились. Откройте файл заново".into();return;}
+        match save_file_buffer(&root,&path,&original,&self.file_content){Ok(())=>{self.file_loaded=Some((root,path,self.file_content.clone()));self.file_note="Файл записан и проверен".into();},Err(e)=>self.file_note=e}
+    }
+    fn preview_saved_file(&mut self){
+        if self.rx.is_some(){self.file_note="Браузер занят: дождитесь завершения задачи".into();return;}
+        match saved_preview_payload(&self.state.config.workspace,&self.file_path){Ok(payload)=>{self.browser_ticket=None;self.browser_image=None;self.browser_file_preview=None;self.browser_url.clear();self.panel=Panel::Browser;self.gateway("browser",payload);},Err(e)=>self.file_note=e}
     }
     fn select_project(&mut self, p: &str) {
         match state::select_project(&mut self.state, p) {
@@ -1385,7 +1413,7 @@ impl CandyApp {
         }
     }
     fn delete_current_file(&mut self) {
-        if self.rx.is_some() {
+        if self.rx.is_some() || self.file_dirty() {
             return;
         }
         if workspace::project_available(&self.state.config.workspace, &self.file_path).is_ok() {
@@ -1398,6 +1426,7 @@ impl CandyApp {
             &json!({"action":"delete","path":self.file_path}),
         ) {
             Ok(_) => {
+                self.file_loaded=None;self.file_content.clear();self.file_entries.clear();self.file_editing=false;
                 self.file_note = "Перемещено в корзину файлов".into();
             }
             Err(error) => self.file_note = error,
@@ -1412,12 +1441,15 @@ impl CandyApp {
             self.notice = "Сначала остановите выполняемую задачу".into();
             return;
         }
+        if self.file_dirty(){self.notice="Сначала сохраните или отмените правку открытого файла".into();return;}
         match workspace::trash_project(&self.state.config.workspace, name) {
             Ok(()) => {
                 self.projects =
                     workspace::projects(&self.state.config.workspace).unwrap_or_default();
                 self.file_entries.clear();
                 self.file_content.clear();
+                self.file_loaded=None;
+                self.file_editing=false;
                 self.file_path = ".".into();
                 self.notice = format!("Проект «{name}» перемещён в корзину. Чаты сохранены в недавних. Восстановление: Сессии и корзина → Корзина проектов");
             }
@@ -1707,9 +1739,19 @@ impl CandyApp {
                 .on_hover_text(&self.state.config.workspace);
             });
     }
+    fn compact_busy_status(&mut self,ui:&mut egui::Ui){
+        let pending=self.state.tasks.get(&self.state.active).is_some_and(|t|t.inflight.is_some());
+        let label=if self.bootstrap_rx.is_some(){"Запускается локальная модель. Ожидаю готовности сервера"}else if self.cancel.load(Ordering::Relaxed){"Остановка запрошена; ожидаю текущую операцию"}else if self.live_task_visible()&&!pending{"Модель готовит следующий шаг"}else if pending{"Выполняется операция инструмента"}else{"Atomic Agent работает"};
+        let row=ui.allocate_ui_with_layout(egui::vec2(ui.available_width(),24.0),egui::Layout::left_to_right(egui::Align::Center),|ui|{
+            let angle=ui.input(|i|i.time) as f32*0.9;
+            ui.add(egui::Image::new(&self.brand_texture).fit_to_exact_size(egui::vec2(18.0,18.0)).rotate(angle,egui::vec2(0.5,0.5)));
+            ui.add(egui::Label::new(RichText::new(label).size(12.0).weak()).truncate()).on_hover_text(label);
+        });
+        measured("composer-busy-status",row.response);
+    }
     fn composer(&mut self, ctx: &egui::Context) {
         let show_progress =
-            self.bootstrap_rx.is_some() || (self.rx.is_some() && !self.live_task_visible());
+            self.bootstrap_rx.is_some() || self.rx.is_some();
         let font = egui::TextStyle::Body.resolve(&ctx.style());
         let available_width = (ctx.available_rect().width() - 32.0).min(760.0);
         let line = ctx.fonts(|f| f.row_height(&font));
@@ -1726,7 +1768,7 @@ impl CandyApp {
             + 24.0
             + 20.0
             + if self.notice.is_empty() { 0.0 } else { 50.0 }
-            + if show_progress { 50.0 } else { 0.0 };
+            + if show_progress { 28.0 } else { 0.0 };
         egui::TopBottomPanel::bottom("composer")
             .exact_height(height)
             .frame(
@@ -1765,21 +1807,7 @@ impl CandyApp {
                     measured("composer-notice", response.response)
                         .on_hover_text("Нажмите, чтобы прочитать полное сообщение");
                 }
-                if show_progress {
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(40.0);
-                        ui.spinner();
-                        ui.add(
-                            egui::Label::new(
-                                if self.bootstrap_rx.is_some() { "Запускается локальная модель. Ожидаю готовности сервера" } else if self.cancel.load(Ordering::Relaxed) { "Остановка запрошена; ожидаю текущую операцию" } else { self.logs
-                                    .last()
-                                    .map(String::as_str)
-                                    .unwrap_or("Atomic Agent работает") },
-                            )
-                            .truncate(),
-                        );
-                    });
-                }
+                if show_progress { self.compact_busy_status(ui); }
                 let shortcut = ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
                 let mut focused = false;
                 let composer = egui::Frame::new()
@@ -2510,10 +2538,42 @@ impl CandyApp {
                     });
             }
             Panel::Files => {
-                egui::Window::new("Файлы проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{if self.rx.is_some(){ui.disable();}ui.label(&self.state.config.workspace);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.file_path).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(360.0)));if ui.button("Показать").clicked(){self.read_files();}});ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.new_project).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).hint_text("Название новой папки"));if ui.button("Создать папку проекта").clicked(){let name=self.new_project.trim().to_owned();if name.is_empty()||name.contains(['/', '\\']){self.file_note="Введите одно название папки".into();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"mkdir","path":name})){Ok(_)=>{self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.select_project(&name);self.file_path=name;self.read_files();},Err(e)=>self.file_note=e}}}});egui::ScrollArea::vertical().id_salt("file-list").max_height(190.0).show(ui,|ui|{for e in self.file_entries.clone(){let name=e["name"].as_str().unwrap_or("");let kind=e["kind"].as_str().unwrap_or("");if ui.add_sized([ui.available_width(),40.0],egui::Button::new(format!("{}  {}",if kind=="directory"{"Папка"}else{"Файл"},name)).truncate()).clicked(){let p=if self.file_path=="."{name.into()}else{format!("{}/{}",self.file_path,name)};if kind=="directory"{self.file_path=p;self.read_files();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"read","path":p})){Ok(v)=>{self.file_path=p;self.file_content=v["content"].as_str().unwrap_or("").into();self.file_entries.clear();},Err(e)=>self.file_note=e}}}}});ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(12).desired_width(f32::INFINITY));ui.horizontal_wrapped(|ui|{if ui.button("Записать файл").clicked(){match workspace::tool(&self.state.config.workspace,&json!({"action":"write","path":self.file_path,"content":self.file_content})){Ok(_)=>self.file_note="Файл записан".into(),Err(e)=>self.file_note=e}}if ui.button("Переместить в корзину файлов").clicked(){self.delete_current_file();}});ui.label(&self.file_note);});
+                egui::Window::new("Файлы проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{
+                    ui.label(&self.state.config.workspace);
+                    ui.horizontal_wrapped(|ui|{
+                        if ui.button("Вверх").clicked(){self.file_path=self.file_path.rsplit_once('/').map(|(p,_)|p.to_owned()).unwrap_or_else(||".".into());self.read_files();}
+                        if ui.button("Папка проекта").clicked(){self.file_path=self.project().unwrap_or_else(||".".into());self.read_files();}
+                        ui.add(egui::TextEdit::singleline(&mut self.file_path).desired_width(ui.available_width().min(360.0)));
+                        if ui.button("Открыть").clicked(){self.read_files();}
+                    });
+                    ui.horizontal_wrapped(|ui|{
+                        ui.add(egui::TextEdit::singleline(&mut self.new_project).hint_text("Название новой папки"));
+                        if ui.add_enabled(self.rx.is_none()&&!self.file_dirty(),egui::Button::new("Создать папку проекта")).clicked(){let name=self.new_project.trim().to_owned();if name.is_empty()||name.contains(['/', '\\']){self.file_note="Введите одно название папки".into();}else{match workspace::tool(&self.state.config.workspace,&json!({"action":"mkdir","path":name})){Ok(_)=>{self.projects=workspace::projects(&self.state.config.workspace).unwrap_or_default();self.select_project(&name);self.file_path=name;self.read_files();},Err(e)=>self.file_note=e}}}
+                    });
+                    egui::ScrollArea::vertical().id_salt("file-list").max_height(190.0).show(ui,|ui|{for entry in self.file_entries.clone(){let name=entry["name"].as_str().unwrap_or("");let kind=entry["kind"].as_str().unwrap_or("");if ui.add_sized([ui.available_width(),32.0],egui::Button::new(format!("{}  {}",if kind=="directory"{"Папка"}else{"Файл"},name)).truncate()).clicked(){self.file_path=entry["path"].as_str().map(str::to_owned).unwrap_or_else(||if self.file_path=="."{name.into()}else{format!("{}/{}",self.file_path,name)});self.read_files();}}});
+                    let current=self.file_loaded.as_ref().is_some_and(|(root,path,_)|root==&self.state.config.workspace&&path==&self.file_path);
+                    if current{
+                        ui.horizontal_wrapped(|ui|{
+                            ui.add_enabled_ui(self.rx.is_none()&&current,|ui|{ui.checkbox(&mut self.file_editing,"Правка");});
+                            if self.file_path.to_lowercase().ends_with(".md"){ui.checkbox(&mut self.file_markdown,"Markdown");}
+                            if self.file_dirty(){ui.label("Есть несохранённые изменения");if ui.button("Отменить правку").clicked(){if let Some((_,path,original))=&self.file_loaded{self.file_path=path.clone();self.file_content=original.clone();}self.file_editing=false;self.read_files();}}
+                        });
+                        if self.file_editing {ui.add_enabled_ui(self.rx.is_none()&&current,|ui|{ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(16).desired_width(f32::INFINITY));});}
+                        else if self.file_markdown&&self.file_path.to_lowercase().ends_with(".md"){let text=self.file_content.clone();self.markdown_raw(ui,"saved-file-preview",&text);}
+                        else {let mut text=self.file_content.as_str();ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_rows(16).desired_width(f32::INFINITY));}
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.add_enabled(self.rx.is_none()&&self.file_editing&&current,egui::Button::new("Сохранить файл")).clicked(){self.save_viewed_file();}
+                            if ui.add_enabled(self.rx.is_none()&&self.gateway_browser&&current,egui::Button::new("Открыть в браузере")).on_disabled_hover_text(if self.rx.is_some(){"Дождитесь завершения текущей задачи"}else{"Нужен подключённый изолированный браузер и открытый файл"}).clicked(){self.preview_saved_file();}
+                        });
+                        ui.weak("Браузер показывает сохранённую версию файла. Правки автоматически не сохраняются.");
+                    }
+                    if self.file_loaded.is_some()&&!current{ui.weak("Путь или рабочая папка изменены. Нажмите Открыть, чтобы прочитать файл.");}
+                    if ui.add_enabled(self.rx.is_none()&&!self.file_dirty(),egui::Button::new("Переместить в корзину файлов")).clicked(){self.delete_current_file();}
+                    ui.label(&self.file_note);
+                });
             }
             Panel::Browser => {
-                egui::Window::new("Изолированный браузер сайта").open(&mut open).default_width(850.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{ui.label("Собственный Chromium без профиля и входов пользовательского браузера.");ui.label(&self.gateway_status);ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_url).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(480.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Открыть сайт")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.browser_ticket=None;self.browser_image=None;self.gateway("browser",json!({"action":"open","url":self.browser_url}));}});ui.horizontal_wrapped(|ui|{for(label,action)in[("Текст страницы","snapshot"),("HTML / DOM","html"),("Консоль","console"),("Сеть","network"),("Показатели","performance"),("Скриншот","screenshot")]{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new(label)).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":action}));}}});ui.collapsing("Ручное действие на странице",|ui|{ui.label("Действия могут менять данные сайта. Проверьте код или селектор перед применением.");ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_selector).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).hint_text("CSS-селектор кнопки").char_limit(500).desired_width(ui.available_width().min(360.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить клик")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_click","selector":self.browser_selector}));}});ui.add(egui::TextEdit::multiline(&mut self.browser_script).hint_text("JavaScript для текущей страницы").font(egui::TextStyle::Monospace).char_limit(8000).desired_rows(3).desired_width(f32::INFINITY));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить JavaScript")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_js","script":self.browser_script}));}if let Some(ticket)=self.browser_ticket.clone(){ui.separator();ui.label("Подготовленное действие:");ui.code(&self.browser_preview);ui.horizontal_wrapped(|ui|{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Применить это действие")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"apply","ticket":ticket}));}if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Отклонить")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"discard","ticket":ticket}));}});}});egui::ScrollArea::vertical().id_salt("browser-output").max_height(480.0).show(ui,|ui|{if let Some(image)=&self.browser_image{ui.add(egui::Image::new(image).fit_to_exact_size(egui::vec2(ui.available_width().min(750.0),ui.available_width().min(750.0)*0.624)));}ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
+                egui::Window::new("Изолированный браузер сайта").open(&mut open).default_width(850.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{ui.label("Собственный Chromium без профиля и входов пользовательского браузера.");ui.label(&self.gateway_status);if let Some(name)=&self.browser_file_preview{ui.label(format!("Локальный предпросмотр: {name}"));ui.weak("Сеть и JavaScript отключены. Показана сохранённая версия файла.");}ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_url).hint_text("Публичный HTTP/HTTPS-адрес").min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width().min(480.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Открыть сайт")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.browser_ticket=None;self.browser_image=None;self.browser_file_preview=None;self.gateway("browser",json!({"action":"open","url":self.browser_url}));}});ui.horizontal_wrapped(|ui|{for(label,action)in[("Текст страницы","snapshot"),("HTML / DOM","html"),("Консоль","console"),("Сеть","network"),("Показатели","performance"),("Скриншот","screenshot")]{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser&&!(self.browser_file_preview.is_some()&&matches!(action,"network"|"console")),egui::Button::new(label)).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":action}));}}});ui.collapsing("Ручное действие на странице",|ui|{if self.browser_file_preview.is_some(){ui.weak("Действия и JavaScript недоступны для локального предпросмотра.");return;}ui.label("Действия могут менять данные сайта. Проверьте код или селектор перед применением.");ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.browser_selector).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).hint_text("CSS-селектор кнопки").char_limit(500).desired_width(ui.available_width().min(360.0)));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить клик")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_click","selector":self.browser_selector}));}});ui.add(egui::TextEdit::multiline(&mut self.browser_script).hint_text("JavaScript для текущей страницы").font(egui::TextStyle::Monospace).char_limit(8000).desired_rows(3).desired_width(f32::INFINITY));if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Подготовить JavaScript")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"propose_js","script":self.browser_script}));}if let Some(ticket)=self.browser_ticket.clone(){ui.separator();ui.label("Подготовленное действие:");ui.code(&self.browser_preview);ui.horizontal_wrapped(|ui|{if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Применить это действие")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"apply","ticket":ticket}));}if ui.add_enabled(self.rx.is_none()&&self.gateway_browser,egui::Button::new("Отклонить")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("browser",json!({"action":"discard","ticket":ticket}));}});}});egui::ScrollArea::vertical().id_salt("browser-output").max_height(480.0).show(ui,|ui|{if let Some(image)=&self.browser_image{ui.add(egui::Image::new(image).fit_to_exact_size(egui::vec2(ui.available_width().min(750.0),ui.available_width().min(750.0)*0.624)));}ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
             }
             Panel::Run => {
                 egui::Window::new("Запуск и проверка проекта").open(&mut open).default_width(760.0_f32.min(window_width)).max_width(window_width).constrain_to(viewport.shrink(16.0)).vscroll(true).max_height(window_height).show(ctx,|ui|{ui.label(format!("Проект: {}",self.project().unwrap_or_else(||"сначала выберите проект".into())));ui.label("Код исполняется в изолированной копии через локальный шлюз инструментов.");ui.label(&self.gateway_status);ui.horizontal_wrapped(|ui|{egui::ComboBox::from_id_salt("runtime").selected_text(&self.run_runtime).show_ui(ui,|ui|{for x in["python","node","typescript","go","rust"]{ui.selectable_value(&mut self.run_runtime,x.into(),x);}});egui::ComboBox::from_id_salt("run-task").selected_text(&self.run_task).show_ui(ui,|ui|{for x in["check","test","script"]{ui.selectable_value(&mut self.run_task,x.into(),x);}});ui.add(egui::TextEdit::singleline(&mut self.run_entry).min_size(egui::vec2(0.0,40.0)).margin(egui::Margin::symmetric(8,8)).desired_width(ui.available_width()));});if ui.add_enabled(self.rx.is_none()&&self.gateway_runner&&self.project().is_some(),egui::Button::new("Запустить проверку")).on_disabled_hover_text("Подключите локальный шлюз в настройках").clicked(){self.gateway("run",json!({"runtime":self.run_runtime,"task":self.run_task,"project":self.project(),"entry":self.run_entry,"args":[]}));}egui::ScrollArea::vertical().max_height(400.0).show(ui,|ui|{ui.add(egui::TextEdit::multiline(&mut self.tool_output).font(egui::TextStyle::Monospace).desired_rows(18).desired_width(f32::INFINITY));});});
@@ -3337,6 +3397,25 @@ impl eframe::App for CandyApp {
 mod first_run_tests {
     use super::*;
     #[test]
+    fn file_viewer_is_readonly_busy_safe_and_browser_uses_saved_bytes() {
+        let f=Fixture::new();let mut app=f.app();let root=f.0.join("files");std::fs::create_dir(&root).unwrap();std::fs::write(root.join("note.md"),"# Saved\nOriginal").unwrap();app.state.config.workspace=root.to_string_lossy().into();app.file_path="note.md".into();let(_tx,rx)=mpsc::channel();app.rx=Some(rx);
+        app.read_files();assert_eq!(app.file_content,"# Saved\nOriginal");assert!(!app.file_editing);assert!(app.file_loaded.is_some());
+        app.file_content="DIRTY BUFFER".into();app.file_editing=true;app.save_viewed_file();assert_eq!(std::fs::read_to_string(root.join("note.md")).unwrap(),"# Saved\nOriginal");
+        let payload=saved_preview_payload(&app.state.config.workspace,"note.md").unwrap();assert_eq!(payload["content"],"# Saved\nOriginal");assert_eq!(payload["format"],"text");assert_eq!(payload["name"],"note.md");
+        app.file_path=".".into();app.read_files();assert_eq!(app.file_path,"note.md");assert_eq!(app.file_content,"DIRTY BUFFER");assert!(app.file_note.contains("несохранённые"));
+        app.rx=None;std::fs::write(root.join("note.md"),"external change").unwrap();app.save_viewed_file();assert_eq!(std::fs::read_to_string(root.join("note.md")).unwrap(),"external change");assert!(app.file_note.contains("изменился"));
+        let other=f.0.join("other");std::fs::create_dir(&other).unwrap();std::fs::write(other.join("note.md"),"other root").unwrap();app.state.config.workspace=other.to_string_lossy().into();app.save_viewed_file();assert_eq!(std::fs::read_to_string(other.join("note.md")).unwrap(),"other root");assert!(app.file_note.contains("Папка или путь"));
+    }
+    #[test]
+    fn saved_preview_is_bounded_and_never_resolves_outside_workspace() {
+        let f=Fixture::new();let root=f.0.join("files");std::fs::create_dir(&root).unwrap();std::fs::write(f.0.join("outside.txt"),"private").unwrap();let root=root.to_str().unwrap();
+        assert!(saved_preview_payload(root,"../outside.txt").is_err());assert!(saved_preview_payload(root,f.0.join("outside.txt").to_str().unwrap()).is_err());
+        std::fs::write(PathBuf::from(root).join("page.html"),"<h1>Saved</h1>").unwrap();assert_eq!(saved_preview_payload(root,"page.html").unwrap()["format"],"html");
+        std::fs::write(PathBuf::from(root).join("large.txt"),"я".repeat(65537)).unwrap();assert!(saved_preview_payload(root,"large.txt").unwrap_err().contains("128"));
+        std::fs::write(PathBuf::from(root).join("escaped.txt"),"\u{1}".repeat(100000)).unwrap();assert!(saved_preview_payload(root,"escaped.txt").unwrap_err().contains("кодирования"));
+        assert_eq!(std::fs::read_to_string(f.0.join("outside.txt")).unwrap(),"private");
+    }
+    #[test]
     fn runtime_startup_preserves_draft_and_failure_or_disconnect_unblocks_ui() {
         let f = Fixture::new();
         let mut app = f.app();
@@ -3685,6 +3764,15 @@ mod first_run_tests {
 #[cfg(test)]
 mod compact_layout_tests {
     use super::*;
+    #[test]
+    fn compact_busy_status_is_anchored_when_streamed_answer_grows() {
+        let ctx=egui::Context::default();let mut app=app(&ctx);let(_tx,rx)=mpsc::channel();app.rx=Some(rx);app.stream_dialog=Some(app.state.active.clone());let mut before=None;
+        for text in ["Short text".to_owned(),"Long streamed paragraph. ".repeat(300)] {
+            app.stream_text=text;
+            for _ in 0..3{let _=ctx.run(input(1280.0,820.0),|ctx|{app.sidebar(ctx);app.composer(ctx);app.central(ctx);});}
+            let row=rect(&ctx,"composer-busy-status");assert!(row.height()<=26.0,"{row:?}");if let Some(previous)=before{assert!((row.top()-previous).abs()<1.0,"status moved with answer");}before=Some(row.top());
+        }
+    }
     const DELIMITER: &str = "\n\n---\n\n**Ответ модели (может содержать неточности):**\n\n";
     fn ledger(errors: usize) -> String {
         format!("**Журнал инструментов Atomic Agent**\n\nПодтверждённые изменения файлов: 1. Завершённые запуски: 0. Чтение данных: 1. Ошибки/отказы: {}.\n\n{}",errors,"- Файлы: чтение: проверено\n".repeat(40))
