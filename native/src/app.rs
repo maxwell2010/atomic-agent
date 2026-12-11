@@ -3766,7 +3766,7 @@ mod compact_layout_tests {
     use super::*;
     #[test]
     fn compact_busy_status_is_anchored_when_streamed_answer_grows() {
-        let ctx=egui::Context::default();let mut app=app(&ctx);let(_tx,rx)=mpsc::channel();app.rx=Some(rx);app.stream_dialog=Some(app.state.active.clone());let mut before=None;
+        let ctx=egui::Context::default();let mut app=app(&ctx);let(_tx,rx)=mpsc::channel();app.rx=Some(rx);app.stream_dialog=Some(app.state.active.clone());let mut before:Option<f32>=None;
         for text in ["Short text".to_owned(),"Long streamed paragraph. ".repeat(300)] {
             app.stream_text=text;
             for _ in 0..3{let _=ctx.run(input(1280.0,820.0),|ctx|{app.sidebar(ctx);app.composer(ctx);app.central(ctx);});}

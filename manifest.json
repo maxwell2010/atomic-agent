@@ -142,8 +142,8 @@
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "973dd6cdfad8e727bfc26b7542e4cf82b09d7a9017e2478fde83f7339747a35c",
-      "bytes": 225343
+      "sha256": "a0c9cbe52fa23405b651456887f65518b6f73e675f1e9169b76fe268da3eee80",
+      "bytes": 225355
     },
     {
       "path": "native/src/boundary.rs",
