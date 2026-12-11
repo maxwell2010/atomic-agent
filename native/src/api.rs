@@ -1173,6 +1173,13 @@ fn requested_source_target(dialog: &Dialog, project: Option<&str>) -> Option<Str
         .find(|m| m.role == "user")?
         .content
         .as_str();
+    let current = Dialog {
+        messages: vec![crate::types::Message { role: "user".into(), content: text.into() }],
+        ..Dialog::default()
+    };
+    if no_tools_requested(&current) || !positive_code_change(&current) {
+        return None;
+    }
     let prose = task_prose(text);
     let chars: Vec<_> = prose.chars().collect();
     let mut clauses = Vec::new();
@@ -1188,7 +1195,7 @@ fn requested_source_target(dialog: &Dialog, project: Option<&str>) -> Option<Str
     }
     clauses.push(clause);
     let mut candidates = Vec::new();
-    for clause in clauses {
+    for clause in &clauses {
         if !positive_code_change(&Dialog {
             messages: vec![crate::types::Message {
                 role: "user".into(),
@@ -1255,11 +1262,86 @@ fn requested_source_target(dialog: &Dialog, project: Option<&str>) -> Option<Str
             }
         }
     }
-    if candidates.len() == 1 {
-        candidates.pop()
-    } else {
-        None
+    if !candidates.is_empty() {
+        return if candidates.len() == 1 { candidates.pop() } else { None };
     }
+    // A filename in an adjacent read sentence can bind an otherwise anonymous
+    // change request. This is completion bookkeeping, never write permission.
+    // Do not guess across multiple sources, fixtures, unprotected tests, quotes,
+    // unrelated sentences or an explicit read-only restriction.
+    let lower = prose.to_lowercase().replace("don't", "do not");
+    if ["только чтение", "read-only", "read only", "не изменяй код", "код не изменяй",
+        "не меняй код", "код не меняй", "исходники не изменяй", "do not change code",
+        "do not modify code"].iter().any(|phrase| lower.contains(phrase)) {
+        return None;
+    }
+    let clauses: Vec<_> = clauses.iter().filter(|c| !c.trim().is_empty()).collect();
+    let changes = ["исправь", "исправить", "реализуй", "реализовать", "измени", "изменить",
+        "доработай", "отредактируй", "fix", "implement", "edit", "update", "repair"];
+    let negative_change = |clause: &str| {
+        let words: Vec<_> = clause.to_lowercase().replace("don't", "not")
+            .split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).map(str::to_owned).collect();
+        words.windows(2).any(|p| ["не", "not", "нельзя"].contains(&p[0].as_str())
+            && ["изменяй", "трогай", "переписывай", "меняй", "удаляй", "modify", "change", "edit", "touch", "rewrite"].contains(&p[1].as_str()))
+    };
+    let protected_tests = clauses.iter().any(|clause| {
+        let words = clause.to_lowercase();
+        negative_change(clause) && (words.contains("тест") || words.contains("tests"))
+            && !words.split_whitespace().any(|token| [".py", ".js", ".ts", ".rs", ".go"].iter().any(|ext| token.trim_end_matches([',', ':']).ends_with(ext)))
+    });
+    let mut mentioned = Vec::<String>::new();
+    let mut bindings = Vec::<(usize, String)>::new();
+    for (index, clause) in clauses.iter().enumerate() {
+        let tokens: Vec<_> = clause.split_whitespace()
+            .map(|s| s.trim_matches(|c: char| ",:()[]{}".contains(c))).collect();
+        for (i, token) in tokens.iter().enumerate() {
+            let filename = token.to_lowercase();
+            if ![".py", ".js", ".ts", ".rs", ".go"].iter().any(|ext| filename.ends_with(ext)) {
+                continue;
+            }
+            // A malformed/cross-project code reference makes inference unclear.
+            let args = scoped_filesystem_args(project, &json!({"action":"read","path":token})).ok()?;
+            let path = args["path"].as_str()?;
+            if path.len() > 1024 || path.contains([':', '\\', '?', '#', '=']) || path.starts_with('/')
+                || path.split('/').any(|p| p.is_empty() || matches!(p, "." | "..")) {
+                return None;
+            }
+            let base = filename.rsplit('/').next().unwrap_or(&filename);
+            if filename.split('/').any(|p| ["fixture", "fixtures"].contains(&p))
+                || base.starts_with("fixture") {
+                return None;
+            }
+            let test = filename.split('/').any(|p| ["test", "tests"].contains(&p))
+                || base.starts_with("test_") || base.ends_with("_test.py") || base.ends_with("_test.go")
+                || base.contains(".test.") || base.contains(".spec.");
+            let nearby = tokens[i.saturating_sub(3)..(i + 5).min(tokens.len())].join(" ");
+            if test {
+                let named_protection = clauses.iter().any(|other| negative_change(other)
+                    && other.split_whitespace().any(|word| word.trim_matches(|c: char| ",:()[]{}".contains(c)).eq_ignore_ascii_case(token)));
+                if !protected_tests && !named_protection && !negative_change(&nearby) { return None; }
+                continue;
+            }
+            if negative_change(&nearby) { return None; }
+            if !mentioned.iter().any(|p| p == path) { mentioned.push(path.into()); }
+            if positive_action(clause, &["изучи", "прочитай", "прочитать", "открой", "read", "inspect", "study", "review"])
+                && !["пример", "example", "объясни", "расскажи"].iter().any(|word| clause.to_lowercase().contains(word)) {
+                bindings.push((index, path.into()));
+            }
+        }
+    }
+    if mentioned.len() != 1 { return None; }
+    let adjacent = bindings.iter().any(|(index, path)| {
+        path == &mentioned[0] && clauses.iter().enumerate().any(|(other, clause)| {
+            index.abs_diff(other) == 1 && positive_action(clause, &changes)
+                && !clause.split_whitespace().any(|word| {
+                    word.trim_matches(|c: char| ",:()[]{}".contains(c)).rsplit_once('.')
+                        .is_some_and(|(_, ext)| !ext.is_empty() && ext.len() <= 8 && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+                })
+                && !["пример", "example", "объясни", "расскажи", "как ", "how "]
+                    .iter().any(|word| clause.to_lowercase().contains(word))
+        })
+    });
+    adjacent.then(|| mentioned.remove(0))
 }
 fn mixed_verified_summary(
     config: &Config,
@@ -4563,6 +4645,60 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn adjacent_read_and_change_bind_the_unique_source_with_protected_tests() {
+        let actual="Изучи notes_sdk.py и test_notes_sdk.py в выбранном проекте. Исправь поиск по заголовку без учёта регистра. Файл тестов не изменяй. Запусти все пять тестов один раз через Python task=test без args, сохрани краткий REPORT.md на русском с фактическим результатом и заверши задачу. Не обращайся к сети и другим проектам.";
+        for text in [actual,
+            "Изучи notes_sdk.py и test_notes_sdk.py. Исправь поиск. test_notes_sdk.py не изменяй. Сохрани REPORT.md.",
+            "Read notes_sdk.py and test_notes_sdk.py. Fix the title lookup. Do not change test_notes_sdk.py.",
+            "Read notes_sdk.py. Fix the title lookup. Save REPORT.md.",
+            "Исправь поиск. Прочитай project/notes_sdk.py.",
+        ] {
+            assert_eq!(requested_source_target(&dialog(text),Some("project")),Some("project/notes_sdk.py".into()),"{text}");
+        }
+    }
+    #[test]
+    fn adjacent_source_inference_rejects_ambiguous_unprotected_and_unrelated_files() {
+        for text in [
+            "Изучи A.py и B.py. Исправь поиск.",
+            "Изучи A.py и test_A.py. Исправь поиск.",
+            "Изучи A.py и test_A.py и test_B.py. Исправь поиск. test_A.py не изменяй.",
+            "Изучи A.py. Исправь поиск. Также прочитай B.py.",
+            "Изучи fixtures/example.py. Исправь поиск.",
+            "Изучи fixture.py. Исправь поиск.",
+            "Сохрани result.json. Исправь код.",
+            "Прочитай REPORT.md. Исправь код.",
+            "Прочитай A.py. Исправь REPORT.md.",
+            "Прочитай A.py. Исправь поиск, обнови REPORT.md.",
+            "Изучи other/A.py. Исправь поиск.",
+            "Изучи A.py. Сохрани REPORT.md. Исправь поиск.",
+        ] {assert!(requested_source_target(&dialog(text),Some("project")).is_none(),"{text}");}
+    }
+    #[test]
+    fn adjacent_source_inference_respects_negation_quotes_and_no_tools() {
+        for text in [
+            "Изучи A.py. Не исправляй поиск.",
+            "Изучи A.py. Не исправь поиск.",
+            "Изучи A.py. Исправь поиск. A.py не изменяй.",
+            "Изучи A.py. Исправь поиск. Код не изменяй.",
+            "Изучи A.py. Исправь поиск. Только чтение.",
+            "Изучи A.py. Исправь поиск. Инструменты не вызывай.",
+            "Read A.py. Fix lookup. Do not use tools.",
+            "Изучи A.py. Объясни как исправь поиск.",
+            "Изучи A.py. Объясни строку `исправь поиск`.",
+            "Изучи A.py. Сохрани REPORT.md.",
+            "Объясни пример A.py. Исправь поиск.",
+        ] {assert!(requested_source_target(&dialog(text),Some("project")).is_none(),"{text}");}
+        let mut d=dialog("Исправь A.py");
+        d.messages.push(Message{role:"user".into(),content:"Изучи A.py. Сохрани REPORT.md.".into()});
+        assert!(requested_source_target(&d,Some("project")).is_none());
+    }
+    #[test]
+    fn explicit_change_clause_has_priority_over_adjacent_read_inference() {
+        assert_eq!(requested_source_target(&dialog("Прочитай B.py. Исправь A.py."),Some("project")),Some("project/A.py".into()));
+        assert_eq!(requested_source_target(&dialog("Прочитай A.py. Исправь settings.json."),Some("project")),Some("project/settings.json".into()));
+        assert!(requested_source_target(&dialog("Исправь A.py. Измени B.py."),Some("project")).is_none());
+    }
+    #[test]
     fn source_target_and_pinned_history_are_positive_scoped_and_unambiguous() {
         let text="Изучи notes_sdk.py, исправь поиск так, чтобы регистр букв не влиял на результат. Существующий test_notes_sdk.py не изменяй. Запусти все пять unittest-тестов в Python-песочнице и сохрани REPORT.md с фактическим результатом проверки. Работай только с выбранным локальным проектом.";
         assert_eq!(
@@ -4619,7 +4755,7 @@ mod tests {
         ]);
         let mut c = config(&address);
         c.workspace = root.to_string_lossy().into();
-        let mut d=dialog("Прочитай sdk/module.py, исправь поиск. Запусти unittest и сохрани отчёт в MD файле sdk/REPORT.md");
+        let mut d=dialog("Прочитай sdk/module.py. Исправь поиск. Запусти unittest и сохрани отчёт в MD файле sdk/REPORT.md");
         d.project = Some("sdk".into());
         let mut task = TaskCheckpoint::new(&c, &d).unwrap();
         task.status = TaskStatus::Cancelled;
