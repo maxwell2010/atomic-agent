@@ -42,8 +42,8 @@
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "63f9df3a89a7df1622acd6b4e2c77b51251bda42bd2f1b6bc44a2ec7a6bd35c7",
-      "bytes": 21276
+      "sha256": "fe6c7d662a94d4376d6d666731952254cef7c9c52dd0cb6310a19fdacf36e6a3",
+      "bytes": 22122
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -57,7 +57,7 @@
     },
     {
       "path": "VERSION",
-      "sha256": "8dc19b59c6f48b20d0e0a6c88776e3ba06ec397e58c41694a785ad610ba67df2",
+      "sha256": "1c43c7b1a49f08db663e5ab8b3fc9e3ff84743543ce0b5e2a5fc3c2d33c574e6",
       "bytes": 6
     },
     {
@@ -102,12 +102,12 @@
     },
     {
       "path": "native/Cargo.lock",
-      "sha256": "20b270447a5b50f7d918765206d9b5b58d73165e8fdd0f4f58855b9113fb551b",
+      "sha256": "22940ef6b52c9aa883107cbe9ff90ba6b362bf4b30c3c03434d2fac63c8fb380",
       "bytes": 120305
     },
     {
       "path": "native/Cargo.toml",
-      "sha256": "a18eff60fdb8ba47409892bc184f6012e1f660395a58ff722a1dcd50cac0b8b6",
+      "sha256": "6f0588adbfedb666cdda5a5f5344aa783aefdedf881f42efeeab740ad0d708a9",
       "bytes": 1025
     },
     {
@@ -137,8 +137,8 @@
     },
     {
       "path": "native/src/api.rs",
-      "sha256": "7456025242d7b6f6fca7faabc9f8e37d570890800d6651255bf46059504b555e",
-      "bytes": 286037
+      "sha256": "b9753b42500e3d5e0b2247a8af216cd1cae4b8465c91d452911d8717d0bf702e",
+      "bytes": 296648
     },
     {
       "path": "native/src/app.rs",
@@ -427,7 +427,7 @@
     },
     {
       "path": "src/static/index.html",
-      "sha256": "c355598d4a929ccca7ac7ecd26895921acab55e1b5478e082f552a3374d3119b",
+      "sha256": "5ca1e1a35249ab5d286adeb542a08b1f6bdbaa2058b876adbf112050c51c085e",
       "bytes": 6125
     },
     {
