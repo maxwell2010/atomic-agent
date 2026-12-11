@@ -37,13 +37,13 @@
     },
     {
       "path": "README.md",
-      "sha256": "b66ac9499a2189a97d5a849b5026ecb9b701aa3d780fd05e62e2dcdcd6f18c29",
-      "bytes": 26895
+      "sha256": "9d63a3ec24bd35f0bf5c0e3e8b2d708417c8333a372ae86c1384fd4c72889f74",
+      "bytes": 27064
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "e9cfbc213a3e5153e89c14152181e4dca18d3e38c07274dbbad0d0c5195d1bfc",
-      "bytes": 30467
+      "sha256": "3419c4de828d85c47a8f2c1b016b62eaaa0ab1b7707c321a0352d722807601c5",
+      "bytes": 31140
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -177,8 +177,8 @@
     },
     {
       "path": "native/src/gguf_runtime.rs",
-      "sha256": "5ddd6c05e7de56deb1072f0a7ec90b1b58aa262f7cea5c0bbd08de5cf756c766",
-      "bytes": 77706
+      "sha256": "a5968c75bda57cbf0fb6ff1f4d1f04b3d8d89f33651a9766e8a9a0ca459b9d65",
+      "bytes": 81469
     },
     {
       "path": "native/src/gguf_setup.rs",

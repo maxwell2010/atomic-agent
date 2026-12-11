@@ -356,6 +356,16 @@ fn checked_network(d:&impl Docker,l:&Lease,front:bool)->Result<Value,String>{
     let name=if front{l.front()}else{l.network()};let v=inspect(d,"network",&name)?;
     if !owned_network(&v,l,front){return Err("Сеть GGUF не соответствует lease".into());}Ok(v)
 }
+fn attachment_matches(container:&Value,name:&str,network:&Value,strict:bool)->bool{
+    let Some(endpoint)=container["NetworkSettings"]["Networks"].get(name)else{return false;};
+    if endpoint["NetworkID"]==network["Id"]{return true;}
+    // Docker Desktop defers endpoint allocation until the first start. Accept
+    // only a genuinely unstarted container in an otherwise empty owned network.
+    !strict&&endpoint["NetworkID"]==""&&container["State"]["Status"]=="created"
+        &&container["State"]["Running"]==false&&container["State"]["Pid"]==0
+        &&["EndpointID","IPAddress","Gateway","GlobalIPv6Address","IPv6Gateway","MacAddress"].iter().all(|key|endpoint[*key]=="")
+        &&network["Containers"].as_object().is_some_and(|members|members.is_empty())
+}
 fn create_network(d:&impl Docker,l:&Lease,front:bool)->Result<String,String>{
     let mut a=args(&["network","create","--driver","bridge"]);if !front{a.push("--internal".into());}
     for(k,v)in l.labels(){a.extend(args(&["--label",&format!("{k}={v}")]));}a.push(if front{l.front()}else{l.network()});
@@ -375,7 +385,8 @@ fn verify_pair(d:&impl Docker,l:&Lease,model:&str,proxy:&str,running:bool)->Resu
     for front in [false,true]{let n=checked_network(d,l,front)?;let id=n["Id"].as_str().ok_or("Нет ID сети")?;
         let name=if front{l.front()}else{l.network()};
         if n["Containers"].as_object().is_none_or(|members|members.keys().any(|id|id!=proxy&&(!front&&id!=model||front))){return Err("В сети GGUF есть чужой участник".into());}
-        if p["NetworkSettings"]["Networks"][&name]["NetworkID"]!=id||!front&&m["NetworkSettings"]["Networks"][&name]["NetworkID"]!=id{return Err("Привязка сетей GGUF изменилась".into());}}
+        let _=id;
+        if !attachment_matches(&p,&name,&n,running)||!front&&!attachment_matches(&m,&name,&n,running){return Err("Привязка сетей GGUF изменилась".into());}}
     Ok(())
 }
 fn wait_pair(d:&impl Docker,l:&Lease,model:&str,proxy:&str,cancel:&AtomicBool)->Result<(),String>{
@@ -452,8 +463,8 @@ fn teardown_pair(d:&impl Docker,l:&Lease)->Result<(),String>{
         if let Some(id)=id{let v=inspect(d,"network",id)?;
             if v["Id"]!=*id||!owned_network(&v,l,is_front)||v["Containers"].as_object().is_none_or(|m|m.keys().any(|id|!models.contains(id))){return Err("Сеть содержит чужие ресурсы или не принадлежит lease".into());}
             let name=if is_front{l.front()}else{l.network()};
-            if !is_front&&model_details.as_ref().is_some_and(|m:&Value|m["NetworkSettings"]["Networks"][&name]["NetworkID"]!=*id)
-                ||proxy_details.as_ref().is_some_and(|p:&Value|p["NetworkSettings"]["Networks"].get(&name).is_some_and(|n|n["NetworkID"]!=*id)){return Err("Привязка сети контейнера не совпадает с lease; очистка запрещена".into());}
+            if !is_front&&model_details.as_ref().is_some_and(|m:&Value|!attachment_matches(m,&name,&v,false))
+                ||proxy_details.as_ref().is_some_and(|p:&Value|p["NetworkSettings"]["Networks"].get(&name).is_some()&&!attachment_matches(p,&name,&v,false)){return Err("Привязка сети контейнера не совпадает с lease; очистка запрещена".into());}
         }
     }
     // Reverse construction order. Every operation uses a revalidated immutable ID.
@@ -647,6 +658,13 @@ mod tests {
         v["HostConfig"]["Memory"]=json!(256*MIB);v["HostConfig"]["MemorySwap"]=json!(256*MIB);v["HostConfig"]["NanoCpus"]=json!(1_000_000_000u64);v["HostConfig"]["PidsLimit"]=json!(64);v["HostConfig"]["NetworkMode"]=json!(l.front());
         v["NetworkSettings"]=json!({"Ports":if running{json!({"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":l.profile.port.to_string()}]})}else{json!({})},"Networks":{l.front():{"NetworkID":"1".repeat(64)}}});if connected{v["NetworkSettings"]["Networks"][l.network()]=json!({"NetworkID":"f".repeat(64)});}v
     }
+    fn desktop_created(mut value:Value)->Value{
+        value["State"]=json!({"Status":"created","Running":false,"Pid":0,"StartedAt":"0001-01-01T00:00:00Z"});
+        value["NetworkSettings"]["Ports"]=json!({});
+        for endpoint in value["NetworkSettings"]["Networks"].as_object_mut().unwrap().values_mut(){
+            *endpoint=json!({"NetworkID":"","EndpointID":"","IPAddress":"","Gateway":"","GlobalIPv6Address":"","IPv6Gateway":"","MacAddress":"","IPPrefixLen":0,"GlobalIPv6PrefixLen":0});
+        }value
+    }
     struct Mock{replies:RefCell<VecDeque<String>>,calls:RefCell<Vec<Vec<String>>>}
     impl Mock{fn new(replies:Vec<String>)->Self{Self{replies:RefCell::new(replies.into()),calls:RefCell::new(Vec::new())}}}
     impl Docker for Mock{fn call(&self,a:&[String])->Result<String,String>{self.calls.borrow_mut().push(a.to_vec());self.replies.borrow_mut().pop_front().ok_or("unexpected Docker call".into())}}
@@ -810,7 +828,7 @@ mod tests {
         let result=start_using(&d,prepared,&cancel,|l|{
             assert_eq!(d.mock.calls.borrow().len(),4);assert!(l.ingress.is_some());l.validate().unwrap();
             let names=[l.container(),l.proxy(),l.network(),l.front()];assert!(names.iter().all(|n|!n.is_empty()));persisted.set(true);
-            d.mock.replies.borrow_mut().extend(["f".repeat(64),inspected(paired_network(l,false,true)),"1".repeat(64),inspected(paired_network(l,true,true)),"e".repeat(64),inspected(paired_model(l,false)),"2".repeat(64),inspected(paired_proxy(l,false,false)),String::new(),inspected(paired_model(l,false)),inspected(paired_proxy(l,false,true)),inspected(paired_network(l,false,true)),inspected(paired_network(l,true,true))]);Ok(())
+            d.mock.replies.borrow_mut().extend(["f".repeat(64),inspected(paired_network(l,false,true)),"1".repeat(64),inspected(paired_network(l,true,true)),"e".repeat(64),inspected(desktop_created(paired_model(l,false))),"2".repeat(64),inspected(desktop_created(paired_proxy(l,false,false))),String::new(),inspected(desktop_created(paired_model(l,false))),inspected(desktop_created(paired_proxy(l,false,true))),inspected(paired_network(l,false,true)),inspected(paired_network(l,true,true))]);Ok(())
         });
         assert!(persisted.get());assert!(result.err().unwrap().lease.is_some());
         let calls=d.mock.calls.borrow();assert_eq!(calls[4][..2],["network","create"]);assert!(calls[4].contains(&"--internal".into()));assert!(!calls[6].contains(&"--internal".into()));
@@ -821,6 +839,22 @@ mod tests {
         let d=Mock::new(vec![String::new(),String::new(),"f".repeat(64),String::new(),inspected(paired_network(&l,false,true)),inspected(paired_network(&l,false,true)),String::new()]);teardown_with(&d,&l).unwrap();assert_eq!(d.calls.borrow().last().unwrap(),&args(&["network","rm",&"f".repeat(64)]));
         let mut bad=paired_network(&l,false,true);bad["Labels"]["com.mintcandy.gguf.lease"]=json!("other");
         let d=Mock::new(vec![String::new(),String::new(),"f".repeat(64),String::new(),inspected(bad)]);assert!(teardown_with(&d,&l).is_err());assert!(d.calls.borrow().iter().all(|a|a.get(1).is_none_or(|s|s!="rm")));
+    }
+    #[test]fn desktop_created_empty_network_ids_validate_only_before_start_in_empty_owned_networks(){
+        let t=Temp::new();let l=paired(profile(&t));let m=desktop_created(paired_model(&l,false));let p=desktop_created(paired_proxy(&l,false,true));
+        let d=Mock::new(vec![inspected(m.clone()),inspected(p.clone()),inspected(paired_network(&l,false,true)),inspected(paired_network(&l,true,true))]);verify_pair(&d,&l,&"e".repeat(64),&"2".repeat(64),false).unwrap();
+        let network=paired_network(&l,false,true);assert!(attachment_matches(&m,&l.network(),&network,false));assert!(!attachment_matches(&m,&l.network(),&network,true));
+        let mut running=m.clone();running["State"]["Running"]=json!(true);assert!(!attachment_matches(&running,&l.network(),&network,false));
+        let mut stopped=m.clone();stopped["State"]["Status"]=json!("exited");assert!(!attachment_matches(&stopped,&l.network(),&network,false));
+        let mut allocated=m.clone();allocated["NetworkSettings"]["Networks"][l.network()]["IPAddress"]=json!("172.20.0.2");assert!(!attachment_matches(&allocated,&l.network(),&network,false));
+        assert!(!attachment_matches(&m,&l.network(),&paired_network(&l,false,false),false));
+        let mut wrong=m;wrong["NetworkSettings"]["Networks"][l.network()]["NetworkID"]=json!("0".repeat(64));assert!(!attachment_matches(&wrong,&l.network(),&network,false));
+    }
+    #[test]fn desktop_created_partial_capsule_cleans_by_id_without_start_or_stop(){
+        let t=Temp::new();let l=paired(profile(&t));let m=desktop_created(paired_model(&l,false));let p=desktop_created(paired_proxy(&l,false,true));
+        let d=Mock::new(vec!["e".repeat(64),"2".repeat(64),"f".repeat(64),"1".repeat(64),inspected(m.clone()),inspected(p.clone()),inspected(paired_network(&l,false,true)),inspected(paired_network(&l,true,true)),inspected(p.clone()),inspected(p),String::new(),inspected(m.clone()),inspected(m),String::new(),inspected(paired_network(&l,true,true)),String::new(),inspected(paired_network(&l,false,true)),String::new()]);
+        teardown_with(&d,&l).unwrap();let calls=d.calls.borrow();assert!(calls.iter().all(|a|a[0]!="start"&&a[0]!="stop"));
+        let removed:Vec<_>=calls.iter().filter(|a|a[0]=="rm"||a[0]=="network"&&a.get(1).is_some_and(|s|s=="rm")).map(|a|a.last().unwrap().clone()).collect();assert_eq!(removed,vec!["2".repeat(64),"e".repeat(64),"1".repeat(64),"f".repeat(64)]);
     }
 
 }
