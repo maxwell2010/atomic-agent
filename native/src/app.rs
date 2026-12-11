@@ -201,6 +201,10 @@ pub struct CandyApp {
     cache: CommonMarkCache,
     rx: Option<mpsc::Receiver<Reply>>,
     turn_started: Option<std::time::Instant>,
+    stream_rx: Option<mpsc::Receiver<crate::streaming::Update>>,
+    stream_dialog: Option<String>,
+    stream_text: String,
+    stream_failed: bool,
     logs_rx: Option<mpsc::Receiver<String>>,
     checkpoint_rx: Option<(String, mpsc::Receiver<api::TaskUpdate>)>,
     cancel: Arc<AtomicBool>,
@@ -279,6 +283,10 @@ impl CandyApp {
             cache: CommonMarkCache::default(),
             rx: None,
             turn_started: None,
+            stream_rx: None,
+            stream_dialog: None,
+            stream_text: String::new(),
+            stream_failed: false,
             logs_rx: None,
             checkpoint_rx: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -871,21 +879,44 @@ impl CandyApp {
         let (tx, rx) = mpsc::channel();
         let (log_tx, log_rx) = mpsc::channel();
         let (checkpoint_tx, checkpoint_rx) = mpsc::channel();
+        let (stream_tx, stream_rx) = mpsc::channel();
         self.cancel = Arc::new(AtomicBool::new(false));
         let cancel = self.cancel.clone();
         self.rx = Some(rx);
         self.logs_rx = Some(log_rx);
         self.turn_started = Some(std::time::Instant::now());
+        self.stream_rx = Some(stream_rx);
+        self.stream_dialog = Some(dialog.id.clone());
+        self.stream_text.clear();
+        self.stream_failed = false;
         self.checkpoint_rx = Some((dialog.id.clone(), checkpoint_rx));
         self.logs.clear();
         self.notice.clear();
         thread::spawn(move || {
             let id = dialog.id.clone();
-            let result = api::chat_task(cfg, prefs, dialog, prior, cancel, log_tx, checkpoint_tx);
+            let result = api::chat_task_streaming(cfg, prefs, dialog, prior, cancel, log_tx, checkpoint_tx, Some(stream_tx));
             let _ = tx.send(Reply::Chat(id, result));
         });
     }
+    fn stream_visible(&self) -> bool {
+        self.stream_dialog.as_deref() == Some(self.state.active.as_str()) && !self.stream_text.is_empty()
+    }
+    fn receive_stream(&mut self) {
+        if let Some(rx) = &self.stream_rx {
+            while let Ok(update) = rx.try_recv() {
+                match update {
+                    crate::streaming::Update::Start => { self.stream_text.clear(); self.stream_failed = false; }
+                    crate::streaming::Update::Text(text) => {
+                        if self.stream_text.len().saturating_add(text.len()) <= 16 * 1024 * 1024 {
+                            self.stream_text.push_str(&text);
+                        }
+                    }
+                }
+            }
+        }
+    }
     fn poll(&mut self, ctx: &egui::Context) {
+        self.receive_stream();
         let startup = self
             .bootstrap_rx
             .as_ref()
@@ -959,6 +990,8 @@ impl CandyApp {
         }
         let reply = self.rx.as_ref().and_then(|rx| rx.try_recv().ok());
         if let Some(reply) = reply {
+            self.receive_stream();
+            self.stream_rx = None;
             self.rx = None;
             self.turn_started = None;
             self.logs_rx = None;
@@ -975,7 +1008,7 @@ impl CandyApp {
                     self.checkpoint_rx = None;
                     match result {
                         Ok(outcome) => {
-                            if self.persist_checkpoint(&id, outcome.task).is_err() { return; }
+                            if self.persist_checkpoint(&id, outcome.task).is_err() { self.stream_failed = true; return; }
                             let mut next = self.state.clone();
                             if let Some(c) = next.chats.iter_mut().find(|c| c.id == id) {
                                 if !outcome.text.trim().is_empty() {
@@ -985,9 +1018,12 @@ impl CandyApp {
                                 });
                                 }
                             }
-                            match state::save(&self.data, &next) { Ok(()) => self.state = next, Err(e) => self.notice = format!("Контрольная точка сохранена, но ответ сохранить не удалось: {e}") }
+                            match state::save(&self.data, &next) {
+                                Ok(()) => { self.state = next; self.stream_text.clear(); self.stream_dialog = None; }
+                                Err(e) => { self.stream_failed = true; self.notice = format!("Контрольная точка сохранена, но ответ сохранить не удалось: {e}"); }
+                            }
                         }
-                        Err(e) => self.notice = format!("Задача остановлена: {e}. Исправьте указанную причину и нажмите «Продолжить»; права инструментов не изменяются"),
+                        Err(e) => { self.stream_failed = true; self.notice = format!("Задача остановлена: {e}. Исправьте указанную причину и нажмите «Продолжить»; права инструментов не изменяются"); },
                     }
                     self.projects =
                         workspace::projects(&self.state.config.workspace).unwrap_or_default();
@@ -2049,6 +2085,15 @@ impl CandyApp {
                                 }
                             }
                             ui.add_space(10.0);
+                        }
+                        if self.stream_visible() {
+                            let live = self.stream_text.clone();
+                            let response = ui.vertical(|ui| {
+                                ui.add_space(12.0);
+                                ui.label(RichText::new(if self.stream_failed { "Незавершённый ответ. Текст не сохранён; действия не подтверждены." } else { "Ответ поступает..." }).small().weak());
+                                self.markdown(ui, "live-response", &live);
+                            }).response;
+                            measured("live-answer", response);
                         }
                         // The live task belongs below the latest exchange, not above the conversation.
                         self.task_panel(ui);
@@ -3649,6 +3694,34 @@ mod compact_layout_tests {
         s.config.auto_updates = false;
         s.config.setup_complete = true;
         CandyApp::create(ctx, PathBuf::from("unused-layout-data"), s, false)
+    }
+    #[test]
+    fn live_answer_renders_before_completion_without_mutating_history_or_other_chat() {
+        let ctx = egui::Context::default();
+        let mut app = app(&ctx);
+        app.state.active = "stream-test".into();
+        app.state.chats = vec![Dialog { id: "stream-test".into(), title: "Stream test".into(), messages: vec![Message {role:"user".into(),content:"Explain a local function".into()}], ..Dialog::default() }];
+        let before = app.state.chats.clone();
+        let (tx, rx) = mpsc::channel();
+        let (_pending, reply_rx) = mpsc::channel();
+        app.rx = Some(reply_rx);
+        app.stream_rx = Some(rx);
+        app.stream_dialog = Some("stream-test".into());
+        tx.send(crate::streaming::Update::Start).unwrap();
+        tx.send(crate::streaming::Update::Text("Partial visible code: `value.strip()`".into())).unwrap();
+        app.receive_stream();
+        assert!(app.stream_visible());
+        assert_eq!(app.state.chats, before);
+        for _ in 0..3 { let _ = ctx.run(input(1000.0,720.0), |ctx| {app.sidebar(ctx);app.composer(ctx);app.central(ctx);}); }
+        assert!(rect(&ctx,"live-answer").height()>10.0);
+        assert!(app.rx.is_some());
+        app.state.active = "another-chat".into();
+        assert!(!app.stream_visible());
+        tx.send(crate::streaming::Update::Start).unwrap();
+        tx.send(crate::streaming::Update::Text("Next response".into())).unwrap();
+        app.receive_stream();
+        assert_eq!(app.stream_text,"Next response");
+        assert_eq!(app.state.chats,before);
     }
     fn input(width: f32, height: f32) -> egui::RawInput {
         egui::RawInput {

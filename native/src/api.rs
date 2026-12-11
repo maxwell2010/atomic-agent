@@ -198,6 +198,7 @@ struct EngineState<'a> {
     task: Option<TaskCheckpoint>,
     updates: Option<&'a mpsc::Sender<TaskUpdate>>,
     resumed: bool,
+    stream: Option<&'a mpsc::Sender<crate::streaming::Update>>,
 }
 impl EngineState<'_> {
     fn emit(&mut self, phase: &str) -> Result<(), String> {
@@ -1518,6 +1519,29 @@ fn provider_json(
     redact(&mut value, &key);
     Ok(value)
 }
+fn provider_chat(
+    client:&Client, config:&Config, body:&Value, cancel:&AtomicBool,
+    output:Option<&mpsc::Sender<crate::streaming::Update>>,
+) -> Result<Value,String> {
+    let Some(output)=output else{return provider_json(client,config,"chat/completions",Some(body));};
+    cancelled(cancel)?;
+    output.send(crate::streaming::Update::Start).map_err(|_|"Поток отображения закрыт")?;
+    let u=base(&config.provider,false)?;let key=api_key(config,&u)?;
+    let mut body=body.clone();body.as_object_mut().ok_or("Некорректный запрос модели")?.insert("stream".into(),json!(true));
+    let mut request=client.post(endpoint(&u,"chat/completions")?).header("Content-Type","application/json").header("Accept","text/event-stream, application/json").body(bounded_body(&body)?);
+    if !key.is_empty(){request=request.bearer_auth(&key);}
+    let response=request.send().map_err(|e|if e.is_timeout(){"Истекло время ожидания модели"}else{"Не удалось связаться с провайдером"})?;
+    if !response.status().is_success(){return Err(format!("Сервис вернул HTTP {}",response.status().as_u16()));}
+    let sse=response.headers().get("Content-Type").and_then(|v|v.to_str().ok()).is_some_and(|v|v.split(';').next().is_some_and(|v|v.trim().eq_ignore_ascii_case("text/event-stream")));
+    let mut value=if sse {crate::streaming::read(response,cancel,&key,Some(output))?}else{
+        let value=decode(response)?;cancelled(cancel)?;
+        if let Some(text)=value["choices"][0]["message"]["content"].as_str().filter(|s|!s.is_empty()){
+            let mut redactor=crate::streaming::Redactor::new(&key);let text=redactor.push(text)+&redactor.finish();
+            output.send(crate::streaming::Update::Text(text)).map_err(|_|"Поток отображения закрыт")?;
+        }value
+    };
+    cancelled(cancel)?;redact(&mut value,&key);Ok(value)
+}
 fn catalog(config: &Config) -> Result<Value, String> {
     if config.provider.trim().is_empty() {
         return Err("Подключите готовый сервер модели в настройках".into());
@@ -2586,11 +2610,19 @@ pub fn chat(
             task: None,
             updates: None,
             resumed: false,
+            stream: None,
         },
     )
 }
 
 pub fn chat_task(
+    config: Config, prefs: Preferences, dialog: Dialog, prior: Option<TaskCheckpoint>,
+    cancel: Arc<AtomicBool>, progress: mpsc::Sender<String>, checkpoints: mpsc::Sender<TaskUpdate>,
+) -> Result<ChatOutcome, String> {
+    chat_task_streaming(config,prefs,dialog,prior,cancel,progress,checkpoints,None)
+}
+
+pub fn chat_task_streaming(
     config: Config,
     prefs: Preferences,
     dialog: Dialog,
@@ -2598,6 +2630,7 @@ pub fn chat_task(
     cancel: Arc<AtomicBool>,
     progress: mpsc::Sender<String>,
     checkpoints: mpsc::Sender<TaskUpdate>,
+    output: Option<mpsc::Sender<crate::streaming::Update>>,
 ) -> Result<ChatOutcome, String> {
     if ambiguous_task_reference(&dialog) {
         let mut task = TaskCheckpoint::new(&config, &dialog)
@@ -2607,6 +2640,7 @@ pub fn chat_task(
             task: Some(task),
             updates: Some(&checkpoints),
             resumed: false,
+            stream: output.as_ref(),
         };
         engine.emit(AMBIGUOUS_TASK)?;
         return Ok(ChatOutcome {
@@ -2629,6 +2663,7 @@ pub fn chat_task(
             task: prior,
             updates: Some(&checkpoints),
             resumed: false,
+            stream: output.as_ref(),
         };
         engine.emit("Получен результат; укажите новую цель вместо повторного исполнения")?;
         return Ok(ChatOutcome{text:"По этой задаче уже получен результат для проверки. Уточните новую цель; повторное исполнение не запускалось.".into(),task:engine.task.take().unwrap()});
@@ -2644,6 +2679,7 @@ pub fn chat_task(
         task: Some(task),
         updates: Some(&checkpoints),
         resumed,
+        stream: output.as_ref(),
     };
     if missing_resume {
         engine.task.as_mut().unwrap().status = TaskStatus::Blocked;
@@ -2788,13 +2824,13 @@ fn chat_engine(
     let mut messages = conversation_context(&system, &dialog, goal, latest);
     if no_tools_requested(&dialog) {
         messages.push(json!({"role":"system","content":"В текущем USER-запросе инструменты запрещены. Ответь текстом; вызовы инструментов не доступны и не будут исполнены."}));
-        let base=messages.len();trim_context(&mut messages,base)?;
+        let base=messages.len();trim_context_to(&mut messages,base,CONTEXT_BYTES)?;
         if let Some(task)=engine.task.as_mut(){if task.steps>=10000{return Err("Достигнут предел сохранённых шагов задачи".into());}task.steps+=1;}
         engine.emit("Обращение к модели без инструментов")?;
         cancelled(&cancel)?;
         let http=http_client(model_timeout)?;
         let body=json!({"model":config.model,"messages":messages,"temperature":config.temperature,"max_tokens":config.max_tokens,"stream":false});
-        let response=provider_json(&http,&config,"chat/completions",Some(&body))?;
+        let response=provider_chat(&http,&config,&body,&cancel,engine.stream)?;
         cancelled(&cancel)?;
         let choice=response["choices"].get(0).ok_or("Модель не вернула сообщение")?;
         let message=choice.get("message").ok_or("Модель не вернула сообщение")?;
@@ -3055,7 +3091,7 @@ fn chat_engine(
             };
             let body = json!({"model":config.model,"messages":context,"tools":if forced_docs.is_empty(){tools()}else{forced_document_tools(&forced_docs)},"tool_choice":if let Some(name)=forced_name{json!({"type":"function","function":{"name":name}})}else{json!("auto")},"temperature":if forced_name.is_some(){0.0}else{config.temperature},"max_tokens":config.max_tokens,"stream":false});
             let response =
-                provider_json(&http, &config, "chat/completions", Some(&body)).map_err(|e| {
+                provider_chat(&http, &config, &body, &cancel, engine.stream).map_err(|e| {
                     if force_filesystem {
                         format!("Сервер не подтвердил обязательный вызов filesystem: {}", e)
                     } else {
@@ -3571,6 +3607,38 @@ mod tests {
     use crate::types::Message;
     use std::{io::Write, net::TcpListener};
     #[test]
+    fn streaming_json_fallback_emits_start_and_content_only_once() {
+        let(address,server)=mock(vec![response(json!({"choices":[{"message":{"content":"visible text","reasoning_content":"HIDDEN_REASONING"},"finish_reason":"stop"}]}))]);
+        let(tx,rx)=mpsc::channel();let c=config(&address);let value=provider_chat(&http_client(Duration::from_secs(3)).unwrap(),&c,&json!({"model":"safe-model","stream":false}),&AtomicBool::new(false),Some(&tx)).unwrap();
+        assert_eq!(value["choices"][0]["message"]["content"],"visible text");
+        assert!(matches!(rx.try_recv().unwrap(),crate::streaming::Update::Start));
+        assert!(matches!(rx.try_recv().unwrap(),crate::streaming::Update::Text(s) if s=="visible text"));assert!(rx.try_recv().is_err());
+        let requests=server.join().unwrap();let body:Value=serde_json::from_str(requests[0].split_once("\r\n\r\n").unwrap().1).unwrap();assert_eq!(body["stream"],true);
+    }
+    #[test]
+    fn streaming_partial_tools_never_execute_before_done_and_cancellation() {
+        use std::io::Read;
+        let root=engine_fixture();fs::create_dir(root.join("project")).unwrap();
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();let address=format!("http://{}",listener.local_addr().unwrap());let(release,wait)=mpsc::channel();
+        let server=thread::spawn(move||{
+            for index in 0..2 {
+                let(mut socket,_)=listener.accept().unwrap();socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();let mut bytes=Vec::new();
+                loop {let mut b=[0u8;4096];let n=socket.read(&mut b).unwrap();assert!(n>0);bytes.extend_from_slice(&b[..n]);if let Some(end)=bytes.windows(4).position(|w|w==b"\r\n\r\n"){let h=String::from_utf8_lossy(&bytes[..end]);let len=h.lines().find_map(|s|s.to_ascii_lowercase().strip_prefix("content-length:").and_then(|s|s.trim().parse::<usize>().ok())).unwrap_or(0);if bytes.len()>=end+4+len{break;}}assert!(bytes.len()<65536);}
+                if index==0 {let body=json!({"data":[{"id":"safe-model"}]}).to_string();write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();}
+                else {
+                    let chunk=json!({"choices":[{"index":0,"delta":{"content":"draft text","reasoning_content":"DO_NOT_DISPLAY","tool_calls":[{"index":0,"id":"write","type":"function","function":{"name":"filesystem","arguments":json!({"action":"write","path":"project/new.txt","content":"wrong"}).to_string()}}]},"finish_reason":null}]}).to_string();
+                    write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {chunk}\n\n").unwrap();socket.flush().unwrap();wait.recv_timeout(Duration::from_secs(5)).unwrap();let _=socket.write_all(b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n");
+                }
+            }
+        });
+        let mut c=config(&address);c.workspace=root.to_string_lossy().into();let mut d=dialog("Запиши файл project/new.txt с текстом example");d.project=Some("project".into());
+        let(updates,ackrx)=mpsc::channel::<TaskUpdate>();let handler=thread::spawn(move||{let mut all=Vec::new();while let Ok(update)=ackrx.recv(){all.push(update.task);let _=update.ack.send(Ok(()));}all});let(tx,_)=mpsc::channel();let(output,preview)=mpsc::channel();let cancel=Arc::new(AtomicBool::new(false));let childcancel=cancel.clone();
+        let worker=thread::spawn(move||chat_task_streaming(c,Preferences::default(),d,None,childcancel,tx,updates,Some(output)));
+        assert!(matches!(preview.recv_timeout(Duration::from_secs(5)).unwrap(),crate::streaming::Update::Start));
+        assert!(matches!(preview.recv_timeout(Duration::from_secs(5)).unwrap(),crate::streaming::Update::Text(s) if s=="draft text"));assert!(!root.join("project/new.txt").exists());
+        cancel.store(true,Ordering::Relaxed);release.send(()).unwrap();let _=worker.join().unwrap();server.join().unwrap();let tasks=handler.join().unwrap();assert_eq!(tasks.last().unwrap().status,TaskStatus::Cancelled);assert!(tasks.iter().all(|t|t.calls==0&&t.inflight.is_none()));assert!(!root.join("project/new.txt").exists());fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn no_tools_intent_is_latest_unquoted_user_only() {
         for text in ["Инструменты не вызывай", "Не используй инструменты.", "Do not call tools", "Don't use tools", "Ответь без инструментов"] {assert!(no_tools_requested(&dialog(text)),"{text}");}
         for text in ["Объясни строку `не вызывай инструменты`", "Разбери фразу «инструменты не вызывай»", "```\nDo not use tools\n```\nОбъясни пример", "> no tools\nОбычная просьба"]{assert!(!no_tools_requested(&dialog(text)),"{text}");}
@@ -4053,6 +4121,7 @@ mod tests {
             task: Some(task),
             updates: None,
             resumed: true,
+            stream: None,
         };
         let docs = vec!["REPORT.md".into()];
         let proofs = std::collections::HashMap::from([(
@@ -4348,6 +4417,7 @@ mod tests {
             task: Some(task),
             updates: None,
             resumed: true,
+            stream: None,
         };
         assert!(restored_document_proofs(&c, &["A.md".into()], &mut engine)
             .unwrap()
@@ -4775,6 +4845,7 @@ mod tests {
             task: Some(task),
             updates: None,
             resumed: true,
+            stream: None,
         };
         let args = json!({"action":"write","path":"file.txt","content":"expected"});
         engine.before_mutation("filesystem", &args).unwrap();
@@ -4819,6 +4890,7 @@ mod tests {
             task: Some(task.clone()),
             updates: None,
             resumed: true,
+            stream: None,
         };
         assert!(owned_document_update(
             &c,
@@ -4837,6 +4909,7 @@ mod tests {
             task: Some(task),
             updates: Some(&updates),
             resumed: true,
+            stream: None,
         };
         assert!(engine.emit("before mutation").is_err());
         assert_eq!(

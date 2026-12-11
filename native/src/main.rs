@@ -6,6 +6,7 @@ mod icon;
 mod local_runtime;
 mod services;
 mod state;
+mod streaming;
 mod task;
 mod types;
 mod ui_theme;
