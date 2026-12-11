@@ -383,7 +383,6 @@ impl CommonMarkViewerInternal {
                     // A loose item's first paragraph follows the marker already painted
                     // by start_item. Only this paragraph must not insert a new row.
                     let suppress_start = first_event && matches!(e, pulldown_cmark::Event::Start(pulldown_cmark::Tag::Paragraph));
-                    let previous_start = self.line.should_start_newline;
                     if suppress_start { self.line.should_start_newline = false; }
                     first_event = false;
                     self.process_event(
@@ -395,7 +394,9 @@ impl CommonMarkViewerInternal {
                         options,
                         max_width,
                     );
-                    if suppress_start { self.line.should_start_newline = previous_start; }
+                    // Even a nested list starts with newline insertion disabled. Once
+                    // its first paragraph has started, later paragraphs need their own row.
+                    if suppress_start { self.line.should_start_newline = true; }
                 }
             });
         }

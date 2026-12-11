@@ -227,8 +227,8 @@
     },
     {
       "path": "native/vendor/egui_commonmark/PATCH-NOTES.md",
-      "sha256": "9accb59b75274fa4e3c95fc2886c544157fe9eafdf5f8bd900f11bf36cdcc11e",
-      "bytes": 294
+      "sha256": "5342625318d2ed24b1fc91c94e82649dd147a2d6dfd7c9615dae675c90ca8890",
+      "bytes": 551
     },
     {
       "path": "native/vendor/egui_commonmark/README.md",
@@ -247,8 +247,8 @@
     },
     {
       "path": "native/vendor/egui_commonmark/src/parsers/pulldown.rs",
-      "sha256": "50663b02ee0bbcdbb4ce89fd8067149d2a2ac73300adf110dfcf8891da9b6018",
-      "bytes": 29657
+      "sha256": "96a604d8ae6cd4649e335b6754ac6862309f02cf6d68d0d53a277028a244588d",
+      "bytes": 29754
     },
     {
       "path": "src/.dockerignore",
