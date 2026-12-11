@@ -684,8 +684,15 @@ fn requested_run(dialog: &Dialog) -> bool {
             positive_action(
                 &m.content,
                 &["запусти", "запустить", "прогони", "run", "execute"],
-            ) || task_prose(&m.content).to_lowercase().contains("тест")
-                && positive_action(&m.content, &["выполни", "проверь"])
+            ) || intent_clauses(&m.content).iter().any(|words| {
+                // A test project/filename is not a request to execute tests. Keep
+                // the test noun and the positive check verb in the same clause.
+                let test = words.iter().enumerate().any(|(i, word)| {
+                    ["test", "tests", "тест", "тесты", "тестов", "тестирование", "pytest", "unittest"].contains(&word.as_str())
+                        && !words[i.saturating_sub(3)..i].iter().any(|w| ["не", "not", "нельзя", "отсутствие", "наличие"].contains(&w.as_str()))
+                });
+                test && positive_action(&words.join(" "), &["выполни", "проверь"])
+            })
         })
 }
 fn positive_code_change(dialog: &Dialog) -> bool {
@@ -2536,6 +2543,137 @@ fn expected_filesystem_actions(dialog: &Dialog) -> Vec<&'static str> {
     expected
 }
 
+// A deliberately narrow completion contract for an explicit, single-file CRUD
+// cycle. It supplies no permissions and executes nothing. Arbitrary tasks retain
+// the normal agent loop; this contract only accepts the six proven steps below.
+struct FileCycle {
+    target: String,
+    values: [String; 2],
+    next: usize,
+    trash_id: Option<String>,
+}
+impl FileCycle {
+    fn requested(dialog: &Dialog, target: Option<&str>, need_run: bool, code_changes: bool) -> Option<Self> {
+        if need_run || code_changes { return None; }
+        let text = &dialog.messages.last()?.content;
+        if !text.to_lowercase().contains("filesystem") || text.contains("://") { return None; }
+        if positive_action(text, &["напиши", "составь", "подготовь", "отправь", "объясни", "исправь", "проанализируй", "изучи", "открой"]) { return None; }
+        let mut steps = Vec::new();
+        for words in intent_clauses(text) {
+            if words.iter().any(|w| ["создай", "создать"].contains(&w.as_str()))
+                && words.iter().any(|w| w.starts_with("папк") || w.starts_with("каталог") || w == "folder") { return None; }
+            for (i, word) in words.iter().enumerate() {
+                if words[i.saturating_sub(3)..i].iter().any(|w| ["не", "not", "нельзя"].contains(&w.as_str())) { continue; }
+                let action = match word.as_str() {
+                    "создай" | "создать" | "запиши" | "сохрани" | "измени" | "замени" | "обнови" => Some("write"),
+                    "прочти" | "прочитай" | "прочитать" | "read" => Some("read"),
+                    "удали" | "удалить" | "delete" | "remove" => Some("delete"),
+                    "проверь" | "проверить" if words.iter().any(|w| w.starts_with("спис")) => Some("list"),
+                    "проверь" | "проверить" => return None,
+                    _ => None,
+                };
+                if let Some(action) = action { steps.push(action); }
+            }
+        }
+        if steps != ["write", "read", "write", "read", "delete", "list"] { return None; }
+        // Only short, explicitly stated literal values are eligible. Complex or
+        // ambiguous prose falls back to the normal loop, never guessed content.
+        let tokens: Vec<_> = text.split_whitespace().collect();
+        let mut values = Vec::new();
+        for (i, token) in tokens.iter().enumerate() {
+            let word = token.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase();
+            let value_follows = ["текстом", "содержимым"].contains(&word.as_str())
+                || word == "на" && i > 0 && tokens[i - 1].eq_ignore_ascii_case("текст");
+            if value_follows {
+                let raw = *tokens.get(i + 1)?;
+                let literal = raw.trim_end_matches([',', '.', ';']);
+                let closing = match literal.chars().next() { Some('`') => Some('`'), Some('"') => Some('"'), Some('\'') => Some('\''), Some('«') => Some('»'), _ => None };
+                let value = if let Some(closing) = closing {
+                    if literal.chars().count() < 3 || !literal.ends_with(closing) { return None; }
+                    literal.chars().skip(1).take(literal.chars().count() - 2).collect::<String>()
+                } else {
+                    let mut following = i + 2;
+                    let word = |index: usize| tokens.get(index).map(|t| t.trim_matches(|c: char| !c.is_alphabetic()).to_lowercase());
+                    if word(following).is_some_and(|w| ["и", "затем", "после"].contains(&w.as_str())) { following += 1; }
+                    if word(following).as_deref() == Some("этого") { following += 1; }
+                    if !word(following).is_some_and(|w| ["прочти", "прочитай", "прочитать"].contains(&w.as_str())) { return None; }
+                    literal.to_owned()
+                };
+                if value.is_empty() || value.len() > 256 || !value.chars().all(|c| c.is_alphanumeric() || "_-".contains(c)) { return None; }
+                values.push(value);
+            }
+        }
+        if values.len() != 2 || values[0] == values[1] { return None; }
+        let target = target?.to_owned();
+        if ![".txt", ".md", ".json"].iter().any(|ext| target.ends_with(ext)) { return None; }
+        Some(Self { target, values: [values.remove(0), values.remove(0)], next: 0, trash_id: None })
+    }
+    fn parent(&self) -> &str { self.target.rsplit_once('/').map(|(p, _)| p).unwrap_or(".") }
+    fn same_path(a: &str, b: &str) -> bool {
+        let normalize = |s: &str| if s.is_empty() || s == "." { ".".to_owned() } else { s.to_owned() };
+        if cfg!(windows) { normalize(a).eq_ignore_ascii_case(&normalize(b)) } else { normalize(a) == normalize(b) }
+    }
+    fn accepts_mutation(&self, args: &Value) -> bool {
+        let expected = match self.next { 0 | 2 => "write", 4 => "delete", _ => return false };
+        args["action"] == expected && args["path"].as_str().is_some_and(|p| Self::same_path(p, &self.target))
+            && (expected != "write" || args["content"].as_str() == Some(self.values[self.next / 2].as_str()))
+    }
+    fn next_args(&self) -> Value {
+        let action = ["write", "read", "write", "read", "delete", "list"][self.next];
+        let mut args = json!({"action":action,"path":if action=="list"{self.parent()}else{&self.target}});
+        if action == "write" { args["content"] = json!(self.values[self.next / 2]); }
+        args
+    }
+    fn tool_schema(&self) -> Value {
+        let args = self.next_args();
+        let mut tool = tools()[0].clone();
+        let properties = &mut tool["function"]["parameters"]["properties"];
+        properties["action"]["enum"] = json!([args["action"]]);
+        properties["path"]["enum"] = json!([args["path"]]);
+        if args["action"] == "write" {
+            properties["content"]["enum"] = json!([args["content"]]);
+            tool["function"]["parameters"]["required"] = json!(["action", "path", "content"]);
+        } else {
+            properties.as_object_mut().unwrap().remove("content");
+        }
+        json!([tool])
+    }
+    fn observe(&mut self, args: &Value, result: &Value) -> Result<(), String> {
+        if result.get("error").is_some() { return Ok(()); }
+        let action = args["action"].as_str().unwrap_or("");
+        let path = result["path"].as_str().unwrap_or("");
+        let expected = ["write", "read", "write", "read", "delete", "list"].get(self.next).copied();
+        if Some(action) != expected { return Ok(()); }
+        if action == "list" {
+            if !Self::same_path(path, self.parent()) { return Ok(()); }
+            let entries = result["entries"].as_array().ok_or("Нет проверенного списка папки")?;
+            if result["truncated"] != false || entries.iter().any(|e| e["path"].as_str().is_some_and(|p| Self::same_path(p, &self.target))) {
+                return Err("Итоговый список не подтверждает отсутствие файла".into());
+            }
+        } else {
+            if !Self::same_path(path, &self.target) { return Ok(()); }
+            if action == "read" {
+                if result["content"].as_str() != Some(self.values[(self.next - 1) / 2].as_str()) {
+                    return Err("Содержимое файла не совпало с явно запрошенным текстом".into());
+                }
+            } else {
+                if result["applied"] != true || result["verified"] != true || result["action"] != action { return Ok(()); }
+                if action == "write" && args["content"].as_str() != Some(self.values[self.next / 2].as_str()) {
+                    return Err("Запись не соответствует явно запрошенному тексту".into());
+                }
+                if action == "delete" { self.trash_id = result["trash_id"].as_str().map(str::to_owned); }
+            }
+        }
+        self.next += 1;
+        Ok(())
+    }
+    fn finish(&self, config: &Config) -> Result<Option<String>, String> {
+        if self.next != 6 { return Ok(None); }
+        super::workspace::verify_final(&config.workspace, &self.target, "delete", None, self.trash_id.as_deref())?;
+        Ok(Some(format!("Готово: файл {} создан с текстом `{}`, прочитан, изменён на `{}`, повторно прочитан и перемещён в корзину. Отсутствие файла проверено списком папки и свежей проверкой на диске. Запуск кода и тестов не выполнялся.", evidence_text(&self.target, 1024), self.values[0], self.values[1])))
+    }
+}
+
 fn continuation_document_preflight(
     config: &Config,
     dialog: &Dialog,
@@ -2927,7 +3065,22 @@ fn chat_engine(
     let mut readonly_stagnation = 0usize;
     let mut force_filesystem = false;
     let mut force_run = false;
-    let need_run = requested_run(&request);
+    let run_forbidden = request.messages.last().is_some_and(|m| {
+        let prose = task_prose(&m.content).to_lowercase();
+        ["не запускай", "не запускать", "без запуска", "без тестов", "do not run", "don't run", "without tests"]
+            .iter().any(|phrase| prose.contains(phrase))
+    });
+    let need_run = requested_run(&request) && !run_forbidden;
+    let allow_run = (need_run || code_changes) && !run_forbidden;
+    let mut file_cycle = FileCycle::requested(&request, target.as_deref(), need_run, code_changes);
+    if file_cycle.as_ref().is_some_and(|cycle| requested_docs.iter().any(|p| !FileCycle::same_path(p, &cycle.target))) {
+        file_cycle = None;
+    }
+    let mut available_tools = tools();
+    if let Some(tools) = available_tools.as_array_mut() {
+        tools.retain(|tool| (allow_run || tool["function"]["name"] != "run_project")
+            && (file_cycle.is_none() || tool["function"]["name"] == "filesystem"));
+    }
     let mut run_verified = false;
     let source_target = if code_changes {
         requested_source_target(&request, dialog.project.as_deref())
@@ -2994,6 +3147,13 @@ fn chat_engine(
     let outcome = (|| -> Result<(), String> {
         for step in 0..MAX_STEPS {
             cancelled(&cancel)?;
+            if let Some(cycle) = &file_cycle {
+                if let Some(summary) = cycle.finish(&config)? {
+                    artifact_summary = Some(summary);
+                    if let Some(task) = engine.task.as_mut() { task.status = TaskStatus::Review; }
+                    return Ok(());
+                }
+            }
             if artifact_contract_ready(
                 !code_changes
                     && !need_run
@@ -3084,12 +3244,15 @@ fn chat_engine(
             let _ = progress.send(format!("Шаг {}: запрос к модели", step + 1));
             let forced_name = if force_run {
                 Some("run_project")
-            } else if force_filesystem {
+            } else if force_filesystem || file_cycle.is_some() {
                 Some("filesystem")
             } else {
                 None
             };
-            let body = json!({"model":config.model,"messages":context,"tools":if forced_docs.is_empty(){tools()}else{forced_document_tools(&forced_docs)},"tool_choice":if let Some(name)=forced_name{json!({"type":"function","function":{"name":name}})}else{json!("auto")},"temperature":if forced_name.is_some(){0.0}else{config.temperature},"max_tokens":config.max_tokens,"stream":false});
+            if let Some(cycle) = &file_cycle {
+                context.push(json!({"role":"system","content":format!("В этой задаче только один файловый цикл: запись первого точного текста, чтение, запись второго точного текста, чтение, удаление, список родительской папки. Подтверждено шагов: {} из 6. Следующий вызов filesystem: {}. Это явно запрошенные USER путь и текст; остальные действия не нужны. Не запускай код или тесты. После последней проверки приложение само завершит задачу по фактическим результатам.",cycle.next,cycle.next_args())}));
+            }
+            let body = json!({"model":config.model,"messages":context,"tools":if let Some(cycle)=&file_cycle{cycle.tool_schema()}else if forced_docs.is_empty(){available_tools.clone()}else{forced_document_tools(&forced_docs)},"tool_choice":if let Some(name)=forced_name{json!({"type":"function","function":{"name":name}})}else{json!("auto")},"temperature":if forced_name.is_some(){0.0}else{config.temperature},"max_tokens":config.max_tokens,"stream":false});
             let response =
                 provider_chat(&http, &config, &body, &cancel, engine.stream).map_err(|e| {
                     if force_filesystem {
@@ -3302,6 +3465,12 @@ fn chat_engine(
                 if forced_name.is_some_and(|forced| name != forced) {
                     return Err("Сервер нарушил обязательный выбор инструмента. Другой инструмент не выполнялся".into());
                 }
+                if name == "run_project" && !allow_run {
+                    return Err("Запуск кода или тестов не запрошен этой файловой задачей; инструмент не выполнялся".into());
+                }
+                if file_cycle.is_some() && name != "filesystem" {
+                    return Err("Для текущего файлового цикла разрешены только запрошенные файловые действия".into());
+                }
                 let _ = progress.send(format!(
                     "Инструмент: {}",
                     if [
@@ -3352,6 +3521,14 @@ fn chat_engine(
                         return Err(error.clone());
                     }
                     if let Some(args) = &parsed_args {
+                        if let Some(cycle) = &file_cycle {
+                            if mutation_operation(name, args) && !cycle.accepts_mutation(args) {
+                                return Err("Изменение не соответствует следующему явно запрошенному файловому шагу".into());
+                            }
+                            if args["action"] == "delete" {
+                                super::workspace::verify_final(&config.workspace, &cycle.target, "write", Some(&cycle.values[1]), None)?;
+                            }
+                        }
                         if cached.is_none() && mutation_operation(name, args) {
                             if document_goal
                                 && ((name == "run_project" && !need_run)
@@ -3525,6 +3702,15 @@ fn chat_engine(
                     }
                 }
                 ledger.record(name, parsed_args.as_ref(), &result);
+                if let (Some(cycle), Some(args)) = (file_cycle.as_mut(), parsed_args.as_ref()) {
+                    cycle.observe(args, &result)?;
+                    if let Some(summary) = cycle.finish(&config)? {
+                        cancelled(&cancel)?;
+                        artifact_summary = Some(summary);
+                        if let Some(task) = engine.task.as_mut() { task.status = TaskStatus::Review; }
+                        return Ok(());
+                    }
+                }
                 let mut output =
                     serde_json::to_string(&result).map_err(|_| "Неверный результат инструмента")?;
                 if output.len() > 1800 {
@@ -3604,8 +3790,103 @@ fn chat_engine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn file_cycle_prompt() -> &'static str {
+        "Проверка файлов в выбранном тестовом проекте. Через filesystem создай stream-action.txt с точным текстом VERSION_1, прочти его, затем замени текст на VERSION_2 и прочти снова. После этого удали только stream-action.txt и проверь списком папки, что его больше нет. Другие файлы не меняй. Выполни все шаги инструментами, затем кратко сообщи фактический результат и закончи."
+    }
+    fn call(id: &str, name: &str, args: Value) -> Value {
+        json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}})
+    }
+    #[test]
+    fn file_cycle_requires_exact_order_literals_and_fresh_complete_listing() {
+        let d = dialog(file_cycle_prompt());
+        assert!(!requested_run(&d));
+        let mut cycle = FileCycle::requested(&d, Some("project/stream-action.txt"), false, false).unwrap();
+        assert_eq!(cycle.values, ["VERSION_1", "VERSION_2"]);
+        assert!(FileCycle::requested(&d, Some("project/x.txt"), true, false).is_none());
+        for text in [file_cycle_prompt().replace("VERSION_1", "«HELLO WORLD»"),
+                     file_cycle_prompt().replace("VERSION_2", "Привет мир"),
+                     file_cycle_prompt().replace("VERSION_1", "«ONE.»"),
+                     file_cycle_prompt().replace("VERSION_2", "ONE и TWO"),
+                     format!("{} Подготовь report.md", file_cycle_prompt())] {
+            assert!(FileCycle::requested(&dialog(&text), Some("project/x.txt"), false, false).is_none());
+        }
+        let write = |v: &str| json!({"action":"write","path":"project/stream-action.txt","content":v});
+        let applied = json!({"action":"write","path":"project/stream-action.txt","applied":true,"verified":true});
+        assert!(!cycle.accepts_mutation(&write("wrong")));
+        assert!(!cycle.accepts_mutation(&json!({"action":"write","path":"other/x.txt","content":"VERSION_1"})));
+        cycle.observe(&json!({"action":"read"}), &json!({"path":"project/stream-action.txt","content":"VERSION_1"})).unwrap();
+        assert_eq!(cycle.next, 0);
+        cycle.observe(&write("VERSION_1"), &applied).unwrap();
+        assert!(!cycle.accepts_mutation(&write("VERSION_2")));
+        assert!(cycle.observe(&json!({"action":"read"}), &json!({"path":"project/stream-action.txt","content":"wrong"})).is_err());
+        cycle.observe(&json!({"action":"read"}), &json!({"path":"project/stream-action.txt","content":"VERSION_1"})).unwrap();
+        cycle.observe(&write("VERSION_2"), &applied).unwrap();
+        cycle.observe(&json!({"action":"read"}), &json!({"path":"project/stream-action.txt","content":"VERSION_2"})).unwrap();
+        cycle.observe(&json!({"action":"delete"}), &json!({"action":"delete","path":"project/stream-action.txt","applied":true,"verified":true,"trash_id":"not-proof"})).unwrap();
+        assert!(cycle.observe(&json!({"action":"list"}), &json!({"path":"project","entries":[],"truncated":true})).is_err());
+        assert!(cycle.observe(&json!({"action":"list"}), &json!({"path":"project","entries":[{"path":"project/stream-action.txt"}],"truncated":false})).is_err());
+        assert_eq!(cycle.next, 5);
+        cycle.observe(&json!({"action":"list"}), &json!({"path":"project","entries":[],"truncated":false})).unwrap();
+        assert!(cycle.finish(&Config::default()).is_err()); // A claimed delete cannot replace fresh disk/trash proof.
+    }
+    #[test]
+    fn file_cycle_finishes_after_verified_disk_actions_without_another_model_or_runner_call() {
+        let root = engine_fixture();
+        fs::create_dir(root.join("project")).unwrap();
+        let fs_call = |id: &str, action: &str, content: Option<&str>| {
+            let mut args = json!({"action":action,"path":if action=="list"{"project"}else{"project/stream-action.txt"}});
+            if let Some(content) = content { args["content"] = json!(content); }
+            call(id, "filesystem", args)
+        };
+        let (address, server) = mock(vec![response(json!({"data":[{"id":"safe-model"}]})), response(json!({"choices":[{"message":{"tool_calls":[
+            fs_call("w1","write",Some("VERSION_1")), fs_call("r1","read",None),
+            fs_call("w2","write",Some("VERSION_2")), fs_call("r2","read",None),
+            fs_call("del","delete",None), fs_call("ls","list",None),
+            call("unwanted","run_project",json!({"runtime":"python","task":"test"}))
+        ]},"finish_reason":"tool_calls"}]}))]);
+        let mut c = config(&address); c.workspace = root.to_string_lossy().into();
+        let mut d = dialog(file_cycle_prompt()); d.project = Some("project".into());
+        let (updates, rx) = mpsc::channel::<TaskUpdate>();
+        let receiver = thread::spawn(move || { while let Ok(update) = rx.recv() { update.ack.send(Ok(())).unwrap(); } });
+        let (tx, _) = mpsc::channel();
+        let outcome = chat_task(c, Preferences::default(), d, None, Arc::new(AtomicBool::new(false)), tx, updates).unwrap();
+        receiver.join().unwrap();
+        assert_eq!(outcome.task.status, TaskStatus::Review);
+        assert_eq!(outcome.task.steps, 1);
+        assert_eq!(outcome.task.calls, 6);
+        assert!(outcome.task.inflight.is_none());
+        assert!(outcome.text.contains("Готово: файл"));
+        assert!(!root.join("project/stream-action.txt").exists());
+        let trash: Vec<_> = fs::read_dir(root.join(".candy-trash")).unwrap().collect();
+        assert_eq!(trash.len(), 1);
+        assert_eq!(fs::read_to_string(trash[0].as_ref().unwrap().path()).unwrap(), "VERSION_2");
+        let requests = server.join().unwrap(); assert_eq!(requests.len(), 2);
+        let body: Value = serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert!(body["tools"].as_array().unwrap().iter().all(|tool| tool["function"]["name"]=="filesystem"));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn unsolicited_runner_is_rejected_before_gateway_dispatch_in_plain_file_task() {
+        let (address, server) = mock(vec![response(json!({"data":[{"id":"safe-model"}]})), response(json!({"choices":[{"message":{"tool_calls":[call("run","run_project",json!({"runtime":"python","task":"test"}))]},"finish_reason":"tool_calls"}]}))]);
+        let (tx, _) = mpsc::channel();
+        let error = chat(config(&address), Preferences::default(), dialog("Прочитай файл hello.txt"), Arc::new(AtomicBool::new(false)), tx).unwrap_err();
+        assert!(error.contains("не запрошен"));
+        let requests = server.join().unwrap(); assert_eq!(requests.len(), 2);
+        let body: Value = serde_json::from_str(requests[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert!(body["tools"].as_array().unwrap().iter().all(|tool| tool["function"]["name"]!="run_project"));
+    }
     use crate::types::Message;
     use std::{io::Write, net::TcpListener};
+    #[test]
+    fn requested_run_requires_real_test_noun_in_same_positive_execution_clause() {
+        let crud="Проверка файлов в выбранном тестовом проекте atomic-preview-047-qa. Через filesystem создай stream-action.txt с точным текстом VERSION_1, прочти его, затем замени текст на VERSION_2 и прочти снова. После этого удали только stream-action.txt и проверь списком папки, что его больше нет. Другие файлы не меняй. Выполни все шаги инструментами, затем кратко сообщи фактический результат и закончи.";
+        for text in [crud,"Проверь тестовый проект","Проверь contest и testfilename","Тесты находятся в папке. Проверь список файлов.","Выполни шаги с файлом; unittest уже проверены","Не выполни тесты","Не запускай тесты, но проверь файл","Проверь отсутствие тестов","Прочитай run.py","Проверь test.py","Объясни строку `run tests`","Разбери фразу «выполни тесты»","```\nВыполни тесты\n```\nПроверь файл","Don't run tests"] {
+            assert!(!requested_run(&dialog(text)),"unexpected execution intent: {text}");
+        }
+        for text in ["Запусти все пять unittest-тестов в Python-песочнице","Выполни тесты проекта","Проверь pytest","Выполни тестирование","Run tests","Execute script.py","Не изменяй test_notes_sdk.py. Запусти все пять unittest-тестов в Python-песочнице."] {
+            assert!(requested_run(&dialog(text)),"missing execution intent: {text}");
+        }
+    }
     #[test]
     fn streaming_json_fallback_emits_start_and_content_only_once() {
         let(address,server)=mock(vec![response(json!({"choices":[{"message":{"content":"visible text","reasoning_content":"HIDDEN_REASONING"},"finish_reason":"stop"}]}))]);
