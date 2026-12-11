@@ -207,6 +207,8 @@ enum Panel {
 }
 pub struct CandyApp {
     data: PathBuf,
+    gguf: crate::gguf_panel::GgufPanel,
+    gguf_origin: Option<Config>,
     state: State,
     draft: String,
     search: String,
@@ -289,8 +291,11 @@ impl CandyApp {
         };
         let projects = workspace::projects(&initial.config.workspace).unwrap_or_default();
         let settings = initial.config.clone();
+        let gguf=crate::gguf_panel::GgufPanel::new(&data);
         let mut app = Self {
             data,
+            gguf,
+            gguf_origin: None,
             state: initial,
             draft: String::new(),
             search: String::new(),
@@ -363,7 +368,11 @@ impl CandyApp {
         app.last_update = std::time::Instant::now() - std::time::Duration::from_secs(21600);
         app.update_status = "Проверка обновлений при запуске".into();
         if connect {
-            if app.state.config.auto_start_local
+            if app.state.config.auto_start_local&&app.gguf.matches_configuration(&app.state.config.provider,&app.state.config.model){
+                app.gguf_origin=Some(app.state.config.clone());
+                app.gguf.auto_check(&app.state.config.provider,&app.state.config.model);
+                if !app.gguf.busy(){app.gguf_origin=None;app.refresh_models();}
+            } else if app.state.config.auto_start_local
                 && Self::model_configured(&app.state.config)
                 && local_runtime::configured(&app.data, &app.state.config.provider)
             {
@@ -382,9 +391,15 @@ impl CandyApp {
     }
     fn start_local_runtime(&mut self) {
         if self.bootstrap_rx.is_some()
+            || self.gguf.busy()
             || self.rx.is_some()
             || !Self::model_configured(&self.state.config)
         {
+            return;
+        }
+        if self.gguf.has_saved_lease(){
+            self.notice="Сохранён локальный GGUF-профиль. Сначала проверьте или остановите его в настройках; второй движок автоматически не запускается.".into();
+            self.status="Нужна проверка локального GGUF".into();
             return;
         }
         let data = self.data.clone();
@@ -854,7 +869,7 @@ impl CandyApp {
         ui.separator();
     }
     fn submit(&mut self) {
-        if self.bootstrap_rx.is_some() {
+        if self.bootstrap_rx.is_some()||self.gguf.busy() {
             self.notice =
                 "Модель ещё запускается. Черновик сохранён; дождитесь готовности сервера".into();
             return;
@@ -953,7 +968,33 @@ impl CandyApp {
             }
         }
     }
+    fn accept_gguf_effect(&mut self,effect:crate::gguf_panel::Connection){
+        match effect {
+            crate::gguf_panel::Connection::Ready{provider,model}=>{
+                let unchanged=self.gguf_origin.as_ref().is_some_and(|origin|
+                    Self::same_catalog(origin,&self.state.config)&&origin.model==self.state.config.model
+                    &&Self::same_catalog(origin,&self.settings)&&origin.model==self.settings.model);
+                if !unchanged {self.notice="GGUF готов. Вы изменили подключение во время загрузки, поэтому активная модель не переключалась. Для выбора GGUF нажмите «Возобновить GGUF».".into();return;}
+                let mut next=self.state.config.clone();next.provider=provider.clone();next.model=model.clone();next.api_key_file.clear();next.setup_complete=true;
+                let draft=self.settings.clone();
+                if !self.persist_config(next){self.status="Подключение GGUF не сохранено".into();self.notice=format!("Модель загрузилась, но подключение не сохранено. Предыдущее подключение оставлено. {}",self.notice);return;}
+                self.settings=draft;self.settings.provider=provider;self.settings.model=model;self.settings.api_key_file.clear();self.settings.setup_complete=true;
+                self.catalog_generation=self.catalog_generation.wrapping_add(1);self.catalog_source=None;self.models.clear();
+                self.status="Локальная GGUF-модель готова".into();self.refresh_models();
+            },
+            crate::gguf_panel::Connection::Stopped{provider,model}=>{
+                if self.state.config.provider!=provider||self.state.config.model!=model{return;}
+                let draft=self.settings.clone();let matching_draft=Self::same_catalog(&draft,&self.state.config)&&draft.model==model;
+                let mut next=self.state.config.clone();next.provider.clear();next.model.clear();
+                if !self.persist_config(next){self.status="Модель остановлена; настройки не обновлены".into();return;}
+                self.settings=draft;if matching_draft {self.settings.provider.clear();self.settings.model.clear();}
+                self.catalog_generation=self.catalog_generation.wrapping_add(1);self.catalog_source=None;self.models.clear();self.status="Локальная GGUF-модель остановлена".into();
+            },
+        }
+    }
     fn poll(&mut self, ctx: &egui::Context) {
+        if let Some(effect)=self.gguf.poll(&self.data){self.accept_gguf_effect(effect);}
+        if self.gguf.busy(){ctx.request_repaint_after(std::time::Duration::from_millis(100));}else{self.gguf_origin=None;}
         self.receive_stream();
         let startup = self
             .bootstrap_rx
@@ -1824,7 +1865,7 @@ impl CandyApp {
     }
     fn compact_busy_status(&mut self,ui:&mut egui::Ui){
         let pending=self.state.tasks.get(&self.state.active).is_some_and(|t|t.inflight.is_some());
-        let label=if self.bootstrap_rx.is_some(){"Запускается локальная модель. Ожидаю готовности сервера"}else if self.cancel.load(Ordering::Relaxed){"Остановка запрошена; ожидаю текущую операцию"}else if self.live_task_visible()&&!pending{"Модель готовит следующий шаг"}else if pending{"Выполняется операция инструмента"}else{"Atomic Agent работает"};
+        let label=if self.gguf.busy(){self.gguf.status_message()}else if self.bootstrap_rx.is_some(){"Запускается локальная модель. Ожидаю готовности сервера"}else if self.cancel.load(Ordering::Relaxed){"Остановка запрошена; ожидаю текущую операцию"}else if self.live_task_visible()&&!pending{"Модель готовит следующий шаг"}else if pending{"Выполняется операция инструмента"}else{"Atomic Agent работает"};
         let row=ui.allocate_ui_with_layout(egui::vec2(ui.available_width(),24.0),egui::Layout::left_to_right(egui::Align::Center),|ui|{
             let angle=ui.input(|i|i.time) as f32*0.9;
             ui.add(egui::Image::new(&self.brand_texture).fit_to_exact_size(egui::vec2(18.0,18.0)).rotate(angle,egui::vec2(0.5,0.5)));
@@ -1834,7 +1875,7 @@ impl CandyApp {
     }
     fn composer(&mut self, ctx: &egui::Context) {
         let show_progress =
-            self.bootstrap_rx.is_some() || self.rx.is_some();
+            self.bootstrap_rx.is_some() || self.rx.is_some()||self.gguf.busy();
         let font = egui::TextStyle::Body.resolve(&ctx.style());
         let available_width = (ctx.available_rect().width() - 32.0).min(760.0);
         let line = ctx.fonts(|f| f.row_height(&font));
@@ -2299,6 +2340,10 @@ impl CandyApp {
                                             );
                                         }
                                     });
+                                let was_busy=self.gguf.busy();
+                                let registered=if local_runtime::configured(&self.data,&self.state.config.provider){Some((self.state.config.provider.as_str(),self.state.config.model.as_str()))}else{None};
+                                self.gguf.show(ui,&self.data,self.rx.is_some()||self.bootstrap_rx.is_some(),registered);
+                                if !was_busy&&self.gguf.busy(){self.gguf_origin=Some(self.state.config.clone());}
                                 ui.label("Корневая папка проектов");
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.settings.workspace)
@@ -3840,6 +3885,29 @@ mod first_run_tests {
         assert!(app.state.chats.is_empty());
         assert!(!app.data.join("state.json").exists());
         assert!(app.welcome_connect);
+    }
+    #[test]
+    fn gguf_connection_effects_preserve_config_when_transactional_save_fails(){
+        let f=Fixture::new();let mut app=f.app();
+        app.state.config.provider="http://127.0.0.1:8089/v1".into();app.state.config.model="previous-model".into();app.settings=app.state.config.clone();app.gguf_origin=Some(app.state.config.clone());
+        let blocked=f.0.join("ordinary-file");std::fs::write(&blocked,b"KEEP").unwrap();app.data=blocked.clone();
+        let before=serde_json::to_value(&app.state.config).unwrap();
+        app.accept_gguf_effect(crate::gguf_panel::Connection::Ready{provider:"http://127.0.0.1:8097/v1".into(),model:crate::gguf_runtime::MODEL_ID.into()});
+        assert_eq!(serde_json::to_value(&app.state.config).unwrap(),before);assert_eq!(serde_json::to_value(&app.settings).unwrap(),before);assert!(app.catalog_rx.is_none());assert!(app.status.contains("не сохранено"));
+        app.state.config.provider="http://127.0.0.1:8097/v1".into();app.state.config.model=crate::gguf_runtime::MODEL_ID.into();app.settings=app.state.config.clone();let before=serde_json::to_value(&app.state.config).unwrap();
+        app.accept_gguf_effect(crate::gguf_panel::Connection::Stopped{provider:app.state.config.provider.clone(),model:app.state.config.model.clone()});
+        assert_eq!(serde_json::to_value(&app.state.config).unwrap(),before);assert_eq!(std::fs::read(&blocked).unwrap(),b"KEEP");
+    }
+    #[test]
+    fn gguf_load_cannot_override_new_saved_or_draft_credential_file(){
+        for saved_change in [false,true] {
+            let f=Fixture::new();let mut app=f.app();
+            app.state.config.provider="http://127.0.0.1:8089/v1".into();app.state.config.model="previous-model".into();app.state.config.api_key_file="previous-key-file".into();app.settings=app.state.config.clone();app.gguf_origin=Some(app.state.config.clone());
+            app.settings.api_key_file="new-key-file".into();if saved_change {app.state.config.api_key_file="new-key-file".into();}
+            let before=serde_json::to_value(&app.state.config).unwrap();
+            app.accept_gguf_effect(crate::gguf_panel::Connection::Ready{provider:"http://127.0.0.1:8097/v1".into(),model:crate::gguf_runtime::MODEL_ID.into()});
+            assert_eq!(serde_json::to_value(&app.state.config).unwrap(),before);assert_eq!(app.settings.api_key_file,"new-key-file");assert!(app.catalog_rx.is_none());assert!(!app.data.join("state.json").exists());assert!(app.notice.contains("не переключалась"));
+        }
     }
     #[test]
     fn files_only_is_persistent_and_does_not_invent_a_provider() {

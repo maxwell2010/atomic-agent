@@ -3,6 +3,8 @@ __pycache__/
 *.env
 .env*
 settings.json
+gguf-model.json
+.gguf-*.tmp
 compose.json
 state/
 backups/

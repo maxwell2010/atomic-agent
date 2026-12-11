@@ -5,6 +5,11 @@ mod boundary;
 mod file_links;
 mod explorer;
 mod file_diff;
+mod gguf;
+mod gguf_runtime;
+mod gguf_setup;
+mod gguf_panel;
+mod model_picker;
 mod icon;
 mod local_runtime;
 #[cfg(test)]

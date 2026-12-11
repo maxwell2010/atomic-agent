@@ -95,6 +95,9 @@ pub fn configured(data: &Path, provider: &str) -> bool {
 }
 fn command(program: &str, args: &[&str]) -> Result<String, String> {
     let mut c = Command::new(program);
+    if program == "docker" && args.first() == Some(&"--host") {
+        for key in ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"] { c.env_remove(key); }
+    }
     c.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -474,6 +477,110 @@ pub fn start(data: &Path, provider: &str, model: &str) -> Result<String, String>
         thread::sleep(Duration::from_secs(1));
     }
     Err("Модель ещё не готова после 300 секунд; службы не перезапускались".into())
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct StopIdentity {
+    id: String, name: String, image: String,
+    entrypoint: Option<Vec<String>>, cmd: Option<Vec<String>>, running: bool,
+}
+fn stop_identity_valid(value: &StopIdentity, engine: &str) -> bool {
+    fn hex(s: &str) -> bool { s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
+    fn executable(s: &str) -> bool {
+        matches!(s.rsplit(['/', '\\']).next().unwrap_or(s), "strata" | "strata.exe" | "llama-server" | "llama-server.exe")
+    }
+    let entry = value.entrypoint.as_deref().unwrap_or(&[]);
+    let cmd = value.cmd.as_deref().unwrap_or(&[]);
+    let known = entry.first().is_some_and(|s| executable(s))
+        || cmd.first().is_some_and(|s| executable(s))
+        // The registered Strata service uses a Python launcher with an explicit engine path.
+        || cmd.windows(2).any(|p| p[0] == "--engine" && executable(&p[1]));
+    hex(&value.id) && value.name == format!("/{engine}")
+        && value.image.strip_prefix("sha256:").is_some_and(hex) && known
+}
+fn stop_engine_using(engine: &str, mut docker: impl FnMut(&[&str]) -> Result<String, String>) -> Result<String, String> {
+    const FORMAT: &str = r#"{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Image}},"entrypoint":{{json .Config.Entrypoint}},"cmd":{{json .Config.Cmd}},"running":{{json .State.Running}}}"#;
+    fn read(raw: String) -> Result<StopIdentity, String> {
+        if raw.len() > 16384 { return Err("Слишком большой inspect движка".into()); }
+        serde_json::from_str(&raw).map_err(|_| "Некорректная идентичность движка".into())
+    }
+    let first = read(docker(&["container", "inspect", "--format", FORMAT, engine])?)?;
+    if !stop_identity_valid(&first, engine) { return Err("Зарегистрированный контейнер не подтверждён как Strata/llama-server; остановка запрещена".into()); }
+    if !first.running { return Ok("Зарегистрированный движок уже остановлен".into()); }
+    let fresh = read(docker(&["container", "inspect", "--format", FORMAT, &first.id])?)?;
+    let mut same = first.clone(); same.running = fresh.running;
+    if fresh != same || !stop_identity_valid(&fresh, engine) { return Err("Движок изменился перед остановкой; команда не отправлена".into()); }
+    if !fresh.running { return Ok("Зарегистрированный движок уже остановлен".into()); }
+    let result = docker(&["stop", "--time", "5", &first.id]);
+    // A timeout or nonzero exit has an unknown outcome. Inspect once; never retry stop.
+    let actual = read(docker(&["container", "inspect", "--format", FORMAT, &first.id])?)?;
+    same.running = actual.running;
+    if actual != same || !stop_identity_valid(&actual, engine) { return Err("После команды идентичность движка не подтверждена; повторной остановки не было".into()); }
+    if !actual.running { Ok("Зарегистрированный движок остановлен; остальные службы и данные сохранены".into()) }
+    else if result.is_err() { Err("Результат остановки неизвестен, движок ещё работает; повторная команда не отправлялась".into()) }
+    else { Err("Docker вернул управление, но движок ещё работает; повторная команда не отправлялась".into()) }
+}
+/// Explicit UI action only. Stops only the registered engine; never removes resources/data.
+pub fn stop_engine(data: &Path, provider: &str, model: &str) -> Result<String, String> {
+    let p = profile(data, provider)?;
+    if model.is_empty() || model.len() > 128 || model.chars().any(char::is_control) { return Err("Не выбрана модель runtime".into()); }
+    let _lock = StartupLock::acquire(data, &format!("{}|{}", p.engine, provider))?;
+    if profile(data, provider)?.engine != p.engine { return Err("Профиль движка изменился во время ожидания; остановка запрещена".into()); }
+    stop_engine_using(&p.engine, |args| {
+        let endpoint = if cfg!(windows) { "npipe:////./pipe/dockerDesktopLinuxEngine" } else { "unix:///var/run/docker.sock" };
+        let mut local = vec!["--host", endpoint]; local.extend_from_slice(args);
+        command("docker", &local)
+    })
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+    use std::collections::VecDeque;
+    fn identity(running: bool) -> StopIdentity {
+        StopIdentity { id: "a".repeat(64), name: "/engine".into(), image: format!("sha256:{}", "b".repeat(64)), entrypoint: Some(vec!["python3".into()]), cmd: Some(vec!["serve.server".into(), "--engine".into(), "/engine/strata".into()]), running }
+    }
+    fn raw(v: StopIdentity) -> String {
+        serde_json::json!({"id":v.id,"name":v.name,"image":v.image,"entrypoint":v.entrypoint,"cmd":v.cmd,"running":v.running}).to_string()
+    }
+    #[test]
+    fn exact_registered_identity_rejects_gateway_unknown_image_and_command_text() {
+        let v = identity(true); assert!(stop_identity_valid(&v, "engine"));
+        let mut bad = v.clone(); bad.name = "/gateway".into(); assert!(!stop_identity_valid(&bad, "engine"));
+        let mut bad = v.clone(); bad.id = "engine".into(); assert!(!stop_identity_valid(&bad, "engine"));
+        let mut bad = v.clone(); bad.image = "model:latest".into(); assert!(!stop_identity_valid(&bad, "engine"));
+        let mut bad = v; bad.entrypoint = Some(vec!["sh".into()]); bad.cmd = Some(vec!["-c".into(), "echo strata".into()]); assert!(!stop_identity_valid(&bad, "engine"));
+    }
+    #[test]
+    fn stop_uses_only_fresh_immutable_id_and_unknown_outcome_is_not_retried() {
+        for fail in [false, true] {
+            let mut replies = VecDeque::from([Ok(raw(identity(true))), Ok(raw(identity(true))), if fail { Err("timeout".into()) } else { Ok(String::new()) }, Ok(raw(identity(false)))]);
+            let mut calls = Vec::new();
+            let result = stop_engine_using("engine", |args| { calls.push(args.iter().map(|s|s.to_string()).collect::<Vec<_>>()); replies.pop_front().unwrap() });
+            assert!(result.is_ok()); assert_eq!(calls.len(), 4);
+            assert_eq!(calls[2], vec!["stop".into(), "--time".into(), "5".into(), "a".repeat(64)]);
+            assert!(calls.iter().skip(1).all(|a| a.last() == Some(&"a".repeat(64))));
+        }
+    }
+    #[test]
+    fn stopped_is_idempotent_and_changed_or_unknown_identity_never_stops() {
+        let mut calls = 0;
+        assert!(stop_engine_using("engine", |_| { calls += 1; Ok(raw(identity(false))) }).is_ok()); assert_eq!(calls, 1);
+        let mut changed = identity(true); changed.image = format!("sha256:{}", "c".repeat(64));
+        let mut replies = VecDeque::from([Ok(raw(identity(true))), Ok(raw(changed))]); let mut calls = 0;
+        assert!(stop_engine_using("engine", |_| { calls += 1; replies.pop_front().unwrap() }).is_err()); assert_eq!(calls, 2);
+        assert!(stop_engine_using("engine", |_| Err("inspect unavailable".into())).is_err());
+    }
+    #[test]
+    fn uncertain_stop_with_running_or_unreadable_result_is_never_retried() {
+        for last in [Ok(raw(identity(true))), Err("inspect timeout".into())] {
+            let mut replies = VecDeque::from([Ok(raw(identity(true))), Ok(raw(identity(true))), Err("stop timeout".into()), last]);
+            let mut stops = 0;
+            assert!(stop_engine_using("engine", |args| { if args[0] == "stop" { stops += 1; } replies.pop_front().unwrap() }).is_err());
+            assert_eq!(stops, 1);
+        }
+    }
 }
 
 #[cfg(windows)]
