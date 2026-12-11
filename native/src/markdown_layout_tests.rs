@@ -4,7 +4,16 @@ mod loose_list_geometry {
     use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
     use eframe::egui;
     fn render(text: &str, width: f32) -> Vec<(String, egui::Pos2, std::sync::Arc<egui::Galley>)> {
+        render_with_style(text, width, false)
+    }
+    fn render_with_style(text: &str, width: f32, app_style: bool) -> Vec<(String, egui::Pos2, std::sync::Arc<egui::Galley>)> {
         let ctx = egui::Context::default();
+        if app_style {
+            ctx.style_mut(|style| {
+                style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
+                style.spacing.interact_size.y = 40.0;
+            });
+        }
         let mut cache = CommonMarkCache::default();
         let output = ctx.run(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1800.0))), ..Default::default() }, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| { CommonMarkViewer::new().show(ui, &mut cache, text); });
@@ -34,6 +43,24 @@ mod loose_list_geometry {
                     for row in &t.2.rows { assert!(row.rect.min.x.abs() < 1.0, "wrapped line changed text indent"); }
                 }
             }
+        }
+    }
+    #[test]
+    fn app_sized_bold_first_and_inline_code_share_marker_baseline() {
+        for width in [240.0, 680.0] {
+            let shapes = render_with_style("9. **Bold first.** paragraph inline `code` followed by enough words to wrap naturally across several lines in the narrow chat.\n\n10. **Bold second.** paragraph inline `other` continues.\n", width, true);
+            let baseline = |shape: &(String, egui::Pos2, std::sync::Arc<egui::Galley>)| shape.1.y + shape.2.rows[0].glyphs[0].pos.y;
+            for (marker, text) in [("9.", "Bold first."), ("10.", "Bold second.")] {
+                let m = shapes.iter().find(|s| s.0 == marker).unwrap();
+                let t = shapes.iter().find(|s| s.0 == text).unwrap();
+                assert!((baseline(m) - baseline(t)).abs() <= 2.0,
+                    "width {width}: {marker} baseline {} vs bold {}", baseline(m), baseline(t));
+                assert!(t.1.x > m.1.x + m.2.rect.width());
+            }
+            for code in ["code", "other"] { assert!(shapes.iter().any(|s| s.0 == code)); }
+            let first = shapes.iter().find(|s| s.0 == "Bold first.").unwrap();
+            let paragraph = shapes.iter().find(|s| s.0.starts_with(" paragraph inline")).unwrap();
+            assert!((baseline(first) - baseline(paragraph)).abs() <= 2.0);
         }
     }
     #[test]

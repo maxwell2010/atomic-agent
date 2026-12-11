@@ -175,6 +175,14 @@ fn saved_preview_payload(root:&str,path:&str)->Result<Value,String>{
     let payload=json!({"action":"preview_file","name":name,"format":format,"content":content});
     if serde_json::to_vec(&payload).map_err(|_|"Не удалось подготовить файл")?.len()>256*1024{return Err("Файл превышает размер сообщения браузера после кодирования".into());}Ok(payload)
 }
+fn displayed_tool_output(value:&Value)->String {
+    if value["preview_file"]==true {
+        return format!("Локальный предпросмотр: {}\n\n{}",value["name"].as_str().unwrap_or("файл"),value["text"].as_str().unwrap_or("Сохранённый файл открыт в изолированном браузере."));
+    }
+    let mut display=value.clone();
+    if let Some(object)=display.as_object_mut(){object.remove("base64");}
+    serde_json::to_string_pretty(&display).unwrap_or_default()
+}
 fn save_file_buffer(root:&str,path:&str,original:&str,content:&str)->Result<(),String>{
     let current=workspace::tool(root,&json!({"action":"read","path":path}))?;
     if current["content"].as_str()!=Some(original){return Err("Файл изменился на диске. Откройте свежую версию перед сохранением".into());}
@@ -1102,7 +1110,7 @@ impl CandyApp {
                                 }
                             }
                         }
-                        self.tool_output = serde_json::to_string_pretty(&value).unwrap_or_default();
+                        self.tool_output = displayed_tool_output(&value);
                     }
                     Err(e) => self.tool_output = e,
                 },
@@ -2558,9 +2566,9 @@ impl CandyApp {
                             if self.file_path.to_lowercase().ends_with(".md"){ui.checkbox(&mut self.file_markdown,"Markdown");}
                             if self.file_dirty(){ui.label("Есть несохранённые изменения");if ui.button("Отменить правку").clicked(){if let Some((_,path,original))=&self.file_loaded{self.file_path=path.clone();self.file_content=original.clone();}self.file_editing=false;self.read_files();}}
                         });
-                        if self.file_editing {ui.add_enabled_ui(self.rx.is_none()&&current,|ui|{ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(16).desired_width(f32::INFINITY));});}
+                        if self.file_editing {ui.add_enabled_ui(self.rx.is_none()&&current,|ui|{ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(f32::INFINITY));});}
                         else if self.file_markdown&&self.file_path.to_lowercase().ends_with(".md"){let text=self.file_content.clone();self.markdown_raw(ui,"saved-file-preview",&text);}
-                        else {let mut text=self.file_content.as_str();ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_rows(16).desired_width(f32::INFINITY));}
+                        else {let mut text=self.file_content.as_str();ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(f32::INFINITY));}
                         ui.horizontal_wrapped(|ui|{
                             if ui.add_enabled(self.rx.is_none()&&self.file_editing&&current,egui::Button::new("Сохранить файл")).clicked(){self.save_viewed_file();}
                             if ui.add_enabled(self.rx.is_none()&&self.gateway_browser&&current,egui::Button::new("Открыть в браузере")).on_disabled_hover_text(if self.rx.is_some(){"Дождитесь завершения текущей задачи"}else{"Нужен подключённый изолированный браузер и открытый файл"}).clicked(){self.preview_saved_file();}
@@ -3396,6 +3404,14 @@ impl eframe::App for CandyApp {
 #[cfg(test)]
 mod first_run_tests {
     use super::*;
+    #[test]
+    fn screenshot_payload_is_never_serialized_into_visible_tool_output() {
+        let encoded="JPEG_BYTES_MARKER".repeat(131072);
+        let value=json!({"base64":encoded,"mime":"image/jpeg","session":"test","network":[{"status":200}],"text":"Visible saved text"});
+        let displayed=displayed_tool_output(&value);assert!(!displayed.contains("JPEG_BYTES_MARKER"));assert!(!displayed.contains("base64"));assert!(displayed.contains("200"));assert!(displayed.contains("Visible saved text"));
+        let mut preview=value.clone();preview["preview_file"]=json!(true);preview["name"]=json!("sample.html");let displayed=displayed_tool_output(&preview);assert!(displayed.contains("sample.html"));assert!(displayed.contains("Visible saved text"));assert!(!displayed.contains("JPEG_BYTES_MARKER"));assert!(displayed.len()<256);
+        assert!(value["base64"].as_str().unwrap().len()>1024*1024);
+    }
     #[test]
     fn file_viewer_is_readonly_busy_safe_and_browser_uses_saved_bytes() {
         let f=Fixture::new();let mut app=f.app();let root=f.0.join("files");std::fs::create_dir(&root).unwrap();std::fs::write(root.join("note.md"),"# Saved\nOriginal").unwrap();app.state.config.workspace=root.to_string_lossy().into();app.file_path="note.md".into();let(_tx,rx)=mpsc::channel();app.rx=Some(rx);

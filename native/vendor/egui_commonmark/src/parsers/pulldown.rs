@@ -377,7 +377,13 @@ impl CommonMarkViewerInternal {
 
             // Required to ensure that the content of the list item is aligned with
             // the * or - when wrapping
-            ui.horizontal_wrapped(|ui| {
+            // This is text flow, not an interactive control row. Generic
+            // horizontal_wrapped reserves interact_size.y (40px in the app)
+            // and centers text, shifting it below the already painted marker.
+            let initial_size = egui::vec2(ui.available_size_before_wrap().x,
+                ui.text_style_height(&TextStyle::Body));
+            let layout = egui::Layout::left_to_right(egui::Align::BOTTOM).with_main_wrap(true);
+            ui.allocate_ui_with_layout(initial_size, layout, |ui| {
                 let mut first_event = true;
                 while let Some((_, (e, src_span))) = events_iter.next() {
                     // A loose item's first paragraph follows the marker already painted

@@ -142,8 +142,8 @@
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "a0c9cbe52fa23405b651456887f65518b6f73e675f1e9169b76fe268da3eee80",
-      "bytes": 225355
+      "sha256": "8817ddce69ee005eaaf3fa43e4220b3db9706f2fac2952151c30a09d35fbbce0",
+      "bytes": 226758
     },
     {
       "path": "native/src/boundary.rs",
@@ -167,8 +167,8 @@
     },
     {
       "path": "native/src/markdown_layout_tests.rs",
-      "sha256": "35e2a7de6fffe6bd409d55c9026d021e9ac53e5ad6b75a22f214ae5046f90c42",
-      "bytes": 2931
+      "sha256": "701afe04d777070a4992f9aa74993822ad65bda99d86f294aec5b3afa0149994",
+      "bytes": 4673
     },
     {
       "path": "native/src/services.rs",
@@ -227,8 +227,8 @@
     },
     {
       "path": "native/vendor/egui_commonmark/PATCH-NOTES.md",
-      "sha256": "5342625318d2ed24b1fc91c94e82649dd147a2d6dfd7c9615dae675c90ca8890",
-      "bytes": 551
+      "sha256": "8f85d5eac106fad9ed95156500b9935ba280179718e779938027acba803d2c67",
+      "bytes": 892
     },
     {
       "path": "native/vendor/egui_commonmark/README.md",
@@ -247,8 +247,8 @@
     },
     {
       "path": "native/vendor/egui_commonmark/src/parsers/pulldown.rs",
-      "sha256": "96a604d8ae6cd4649e335b6754ac6862309f02cf6d68d0d53a277028a244588d",
-      "bytes": 29754
+      "sha256": "19d24d968eb70b1e1585f8579ac8048e7e2a1af9c7216bb835e5861d7a9c9b87",
+      "bytes": 30241
     },
     {
       "path": "src/.dockerignore",
