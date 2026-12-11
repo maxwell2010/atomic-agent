@@ -137,8 +137,8 @@
     },
     {
       "path": "native/src/api.rs",
-      "sha256": "d0c6ad86300f1b228417b49a6cdea2bf65997ac8caf566599c0ed04db8f117ca",
-      "bytes": 256019
+      "sha256": "dda3fef90611064aaa388350e96a33cb4b83cc4663285006ba5e9de2ed6d4172",
+      "bytes": 256382
     },
     {
       "path": "native/src/app.rs",
