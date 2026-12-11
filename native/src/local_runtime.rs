@@ -120,7 +120,7 @@ fn command(program: &str, args: &[&str]) -> Result<String, String> {
         if let Some(status) = child.try_wait().map_err(|_| "Ошибка ожидания Docker")?
         {
             if !status.success() {
-                return Err("Docker отклонил команду".into());
+                return Err(format!("Docker отклонил команду {}", args.first().copied().unwrap_or("unknown")));
             }
             break;
         }
@@ -389,6 +389,19 @@ impl Drop for StartupLock {
     }
 }
 
+// Docker can answer info before its persisted containers become inspectable.
+// Retry only reads. Never retry a start or marker mutation with unknown outcome.
+fn await_inspect<T>(timeout: Duration, mut read: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let began = Instant::now();
+    loop {
+        match read() {
+            Ok(value) => return Ok(value),
+            Err(error) if began.elapsed() >= timeout => return Err(format!("Контейнеры Docker не готовы: {error}")),
+            Err(_) => thread::sleep(Duration::from_millis(250)),
+        }
+    }
+}
+
 pub fn start(data: &Path, provider: &str, model: &str) -> Result<String, String> {
     let p = profile(data, provider)?;
     if model.is_empty() || model.len() > 128 {
@@ -430,7 +443,13 @@ pub fn start(data: &Path, provider: &str, model: &str) -> Result<String, String>
             thread::sleep(Duration::from_secs(1));
         }
     }
-    let inspect = inspect_engine(&p.engine)?;
+    let inspect = await_inspect(Duration::from_secs(60), || {
+        // Preflight every registered container before changing any marker or service.
+        for container in p.containers.iter().skip(1) {
+            command("docker", &["inspect", "--format", "{{.Id}}", container])?;
+        }
+        inspect_engine(&p.engine)
+    })?;
     if let Some(file) = stale_ready(&inspect)? {
         let fresh = inspect_engine(&p.engine)?;
         if stale_ready(&fresh)? != Some(file.clone()) {
@@ -467,6 +486,22 @@ fn docker_desktop_state_bind_maps_only_local_drive_paths() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn docker_readiness_retries_only_inspect_and_has_a_bounded_failure() {
+        let mut reads = 0;
+        assert_eq!(await_inspect(Duration::from_secs(2), || {
+            reads += 1;
+            if reads < 3 { Err("starting".into()) } else { Ok("ready") }
+        }).unwrap(), "ready");
+        assert_eq!(reads, 3);
+        let mut failed_reads = 0;
+        let result: Result<(), String> = await_inspect(Duration::ZERO, || {
+            failed_reads += 1;
+            Err("inspect unavailable".into())
+        });
+        assert!(result.unwrap_err().contains("inspect unavailable"));
+        assert_eq!(failed_reads, 1);
+    }
     #[test]
     fn authorization_failures_are_explicit_without_starting_commands() {
         use std::io::{Read, Write};

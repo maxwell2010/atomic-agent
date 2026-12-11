@@ -157,8 +157,8 @@
     },
     {
       "path": "native/src/local_runtime.rs",
-      "sha256": "6c18da2c941bf7c27120762cf63430c2460476964ea00952f39af82fcfb4b221",
-      "bytes": 20473
+      "sha256": "7614c145c4834c26d4fca82284ae4a6f1a05ae1b7c77e674cb25c58446586b5c",
+      "bytes": 22054
     },
     {
       "path": "native/src/main.rs",
