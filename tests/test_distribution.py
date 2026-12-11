@@ -1,5 +1,5 @@
 """Synthetic export/installer regression tests. No real credentials or deployments accessed."""
-import argparse,hashlib,importlib.util,json,pathlib,tempfile,unittest,zipfile
+import argparse,hashlib,importlib.util,json,pathlib,re,tempfile,unittest,zipfile
 from unittest.mock import patch
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 def load(name,path):
@@ -29,6 +29,8 @@ class DistributionTests(unittest.TestCase):
         self.assertTrue((out/'tests'/'test_distribution.py').is_file());self.assertTrue((out/'tools'/'build_bundle.py').is_file())
     def test_manifest_all_hashes(self):
         out=self.export();m=json.loads((out/'manifest.json').read_text())
+        for name in re.findall(r'^mod (\w+);', (out/'native/src/main.rs').read_text(encoding='utf-8'), re.M):
+            self.assertTrue((out/'native/src'/f'{name}.rs').is_file(), f'Missing exported native module: {name}')
         for f in m['files']:self.assertEqual(hashlib.sha256((out/f['path']).read_bytes()).hexdigest(),f['sha256'])
     def test_public_font_remains_byte_exact(self):
         out=self.export()

@@ -176,6 +176,11 @@
       "bytes": 40347
     },
     {
+      "path": "native/src/streaming.rs",
+      "sha256": "daf231762309415b6a1f097db4f24b3b890abc719cb627975cc1115e096f30af",
+      "bytes": 15658
+    },
+    {
       "path": "native/src/task.rs",
       "sha256": "7c8f5469d4c751ab3fa12a4ef2daa39cdc682e84594253e60dda304b6fa10e3d",
       "bytes": 10844
@@ -472,8 +477,8 @@
     },
     {
       "path": "tests/test_distribution.py",
-      "sha256": "f1b7f7769dc36c9d6bc769c2623319e75cdb4a4b307a276630cf18067423d715",
-      "bytes": 5984
+      "sha256": "11728dbbde5b8c47e72cb83003faf837bcffcd7af7ddea4ca64475cdd64c8160",
+      "bytes": 6211
     },
     {
       "path": "tests/test_first_run_test.py",
@@ -502,8 +507,8 @@
     },
     {
       "path": "tools/build_bundle.py",
-      "sha256": "a490d5928dee13c30f03be7b1b104a5bbd152d01066b229d61148cd7b9f89c48",
-      "bytes": 8087
+      "sha256": "a70094698612a733a462a013a5ebb37734813031364f61498d82011b6052e6b5",
+      "bytes": 8113
     },
     {
       "path": "tools/build_verifier.py",
