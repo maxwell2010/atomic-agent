@@ -37,13 +37,13 @@
     },
     {
       "path": "README.md",
-      "sha256": "01cc7cf2394039b3de3f7be34cc88a82becdc7c8c9ff93c00a19ba34f1f86a9a",
-      "bytes": 20649
+      "sha256": "fe9b17aadd08c8b49c95684f30284091ca778afd011984e6557d7eb12d6dc1b7",
+      "bytes": 21561
     },
     {
       "path": "RELEASE-NOTES.md",
-      "sha256": "0cc18657970ed7eb2c6560e231b2b51add7830cc464cdd30d256512cb90f2a22",
-      "bytes": 18289
+      "sha256": "a15c5e97a43595fa9f19c210e9b58d54f69b8c14d2d5724d6f52b028bda82899",
+      "bytes": 19362
     },
     {
       "path": "THIRD-PARTY-NOTICES.md",
@@ -57,7 +57,7 @@
     },
     {
       "path": "VERSION",
-      "sha256": "345a551b61a5dc33388b9bf40df339c9a0d9446ced7eeaeb576e3dbf4321918e",
+      "sha256": "aee8cd7067db4ba68b056e2e49072621d7dbcdf9b3952e98e6d9e5b024200e83",
       "bytes": 6
     },
     {
@@ -102,12 +102,12 @@
     },
     {
       "path": "native/Cargo.lock",
-      "sha256": "bcddb52467c5cf4d9df8bf9e09538ef330b9668c68384475e77fed31fde5b90b",
+      "sha256": "6e2a89e58dca02f221d94aa47fbb88d245ed72b394dda155bff02f699c9774cd",
       "bytes": 120448
     },
     {
       "path": "native/Cargo.toml",
-      "sha256": "828c4b0a9eda78a533f5b84e9273b68550722dae5180b5c215e0a82ff6cb912b",
+      "sha256": "4d76520c283dbc330668807c3001c200f4281c5e557297d0d10f5208a74f2bd1",
       "bytes": 952
     },
     {
@@ -137,13 +137,13 @@
     },
     {
       "path": "native/src/api.rs",
-      "sha256": "1bf576d180fc5d30e4d8a776418e4500eb5f89ae153793f7373307aaac62f529",
-      "bytes": 245475
+      "sha256": "d0c6ad86300f1b228417b49a6cdea2bf65997ac8caf566599c0ed04db8f117ca",
+      "bytes": 256019
     },
     {
       "path": "native/src/app.rs",
-      "sha256": "6acc99c82eb15053c15a7a8ab157ec845170d204da6f13b62816fe052a419668",
-      "bytes": 209035
+      "sha256": "374ba4628266798c9e2b6680566a9fb7c9d8992bfd27aa50ba119b21a16d5a77",
+      "bytes": 209816
     },
     {
       "path": "native/src/boundary.rs",
@@ -182,8 +182,8 @@
     },
     {
       "path": "native/src/types.rs",
-      "sha256": "5ed1010c6920ad631fc793cea72a4ec8e522238517285c6d6a1a7b2f7770911e",
-      "bytes": 3093
+      "sha256": "c2ffbc5f869d50d0cd785380a1c35ea60ab4f089ad1941e9259e11e7edc9a0a6",
+      "bytes": 4610
     },
     {
       "path": "native/src/ui_theme.rs",
@@ -377,7 +377,7 @@
     },
     {
       "path": "src/static/index.html",
-      "sha256": "f416fe2be1d290526e6c4a8550a8e77fa63ee0fee284e6ddc330e8aa8294fc1d",
+      "sha256": "f6bb2e6d5460cd08b16cbfdbf98a999ede4ef4526c57f031f6c9762b721e650f",
       "bytes": 6125
     },
     {

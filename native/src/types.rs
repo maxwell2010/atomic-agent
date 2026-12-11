@@ -52,6 +52,7 @@ pub struct Config {
     pub model: String,
     pub workspace: String,
     pub max_tokens: u32,
+    pub model_timeout_seconds: u32,
     pub temperature: f32,
     pub auto_updates: bool,
     pub auto_start_local: bool,
@@ -66,10 +67,45 @@ impl Default for Config {
             model: String::new(),
             workspace: String::new(),
             max_tokens: 2048,
+            model_timeout_seconds: 300,
             temperature: 0.7,
             auto_updates: true,
             auto_start_local: true,
             api_key_file: String::new(),
+        }
+    }
+}
+impl Config {
+    pub fn model_timeout(&self) -> Result<std::time::Duration, String> {
+        if !(30..=900).contains(&self.model_timeout_seconds) {
+            return Err("Время ожидания модели должно быть от 30 до 900 секунд".into());
+        }
+        Ok(std::time::Duration::from_secs(self.model_timeout_seconds.into()))
+    }
+}
+
+#[cfg(test)]
+mod config_timeout_tests {
+    use super::Config;
+
+    #[test]
+    fn existing_settings_receive_bounded_model_timeout_default() {
+        let config: Config = serde_json::from_str(r#"{"max_tokens":2048}"#).unwrap();
+        assert_eq!(config.model_timeout_seconds, 300);
+        assert_eq!(config.model_timeout().unwrap().as_secs(), 300);
+        let roundtrip: Config = serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
+        assert_eq!(roundtrip.model_timeout_seconds, 300);
+    }
+
+    #[test]
+    fn model_timeout_accepts_edges_and_rejects_unbounded_values() {
+        for seconds in [30, 300, 900] {
+            let config = Config { model_timeout_seconds: seconds, ..Config::default() };
+            assert_eq!(config.model_timeout().unwrap().as_secs(), u64::from(seconds));
+        }
+        for seconds in [0, 29, 901, u32::MAX] {
+            let config: Config = serde_json::from_value(serde_json::json!({"model_timeout_seconds":seconds})).unwrap();
+            assert!(config.model_timeout().is_err());
         }
     }
 }

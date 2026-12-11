@@ -200,6 +200,7 @@ pub struct CandyApp {
     panel: Panel,
     cache: CommonMarkCache,
     rx: Option<mpsc::Receiver<Reply>>,
+    turn_started: Option<std::time::Instant>,
     logs_rx: Option<mpsc::Receiver<String>>,
     checkpoint_rx: Option<(String, mpsc::Receiver<api::TaskUpdate>)>,
     cancel: Arc<AtomicBool>,
@@ -277,6 +278,7 @@ impl CandyApp {
             panel: if welcome { Panel::Welcome } else { Panel::None },
             cache: CommonMarkCache::default(),
             rx: None,
+            turn_started: None,
             logs_rx: None,
             checkpoint_rx: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -543,6 +545,9 @@ impl CandyApp {
         }
     }
     fn running_task_banner(&mut self, ui: &mut egui::Ui) {
+        if let Some(started) = self.turn_started.filter(|_| self.rx.is_some()) {
+            ui.label(RichText::new(format!("Задача выполняется: {} с", started.elapsed().as_secs())).small().weak());
+        }
         let running = self
             .checkpoint_rx
             .as_ref()
@@ -870,6 +875,7 @@ impl CandyApp {
         let cancel = self.cancel.clone();
         self.rx = Some(rx);
         self.logs_rx = Some(log_rx);
+        self.turn_started = Some(std::time::Instant::now());
         self.checkpoint_rx = Some((dialog.id.clone(), checkpoint_rx));
         self.logs.clear();
         self.notice.clear();
@@ -954,6 +960,7 @@ impl CandyApp {
         let reply = self.rx.as_ref().and_then(|rx| rx.try_recv().ok());
         if let Some(reply) = reply {
             self.rx = None;
+            self.turn_started = None;
             self.logs_rx = None;
             match reply {
                 Reply::Chat(id, result) => {
@@ -2177,6 +2184,9 @@ impl CandyApp {
                                         egui::DragValue::new(&mut self.settings.max_tokens)
                                             .range(1..=32768),
                                     );
+                                    ui.label("Ожидание модели, с");
+                                    ui.add(egui::DragValue::new(&mut self.settings.model_timeout_seconds).range(30..=900))
+                                        .on_hover_text("Предел ожидания одного ответа модели. По умолчанию 300 секунд.");
                                     ui.label("Температура");
                                     ui.add(
                                         egui::DragValue::new(&mut self.settings.temperature)
