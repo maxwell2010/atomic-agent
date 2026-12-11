@@ -603,7 +603,7 @@ impl<'f> CommonMarkViewerInternal<'f> {
     }
 
     fn file_link(&self, ui: &mut Ui, display: &str, path: &str, hooks: crate::FileLinkHooks<'_>) {
-        let response = ui.add(egui::Link::new(self.text_style.to_richtext(ui, display)))
+        let response = ui.add(egui::Link::new(self.text_style.to_richtext(ui, display).underline().color(ui.visuals().hyperlink_color)))
             .on_hover_text("Открыть файл · Правый клик: действия с файлом");
         if response.clicked() { (hooks.open)(path, crate::FileLinkAction::Open); }
         response.context_menu(|ui| {

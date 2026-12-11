@@ -51,9 +51,13 @@ struct EvidenceView<'a> {
 }
 fn evidence_view(text: &str) -> Option<EvidenceView<'_>> {
     const DELIMITER: &str = "\n\n---\n\n**Ответ модели (может содержать неточности):**\n\n";
+    const APP_SUMMARY: &str = "\n\n**Итог приложения**\n\n";
+    let application_only = text.split_once(APP_SUMMARY).is_some();
     const NO_TOOLS:&str="**Проверка действий Atomic Agent:** в этом сообщении инструменты не вызывались. Изменения файлов, запуск кода и действия на сайтах не выполнялись.";
     let (evidence, model) = if let Some(parts) = text.split_once(DELIMITER) {
         parts
+    } else if let Some((evidence, _)) = text.split_once(APP_SUMMARY) {
+        (evidence, &text[evidence.len() + 2..])
     } else if text.starts_with("**Проверенные файлы Atomic Agent**\n\n") || text.starts_with("**Проверенные файлы Candy**\n\n") {
         let index = text.rfind("\n\n**Журнал инструментов Atomic Agent**\n\n").or_else(|| text.rfind("\n\n**Журнал инструментов Candy**\n\n"))?;
         (&text[index + 2..], &text[..index])
@@ -71,7 +75,7 @@ fn evidence_view(text: &str) -> Option<EvidenceView<'_>> {
         {
             return None;
         }
-        let warning = evidence.contains("**Сообщение приложения:**");
+        let warning = application_only || evidence.contains("**Сообщение приложения:**");
         return Some(EvidenceView {
             evidence: journal,
             note,
@@ -101,7 +105,7 @@ fn evidence_view(text: &str) -> Option<EvidenceView<'_>> {
         parse(errors.strip_suffix('.')?)?,
     );
     let has_note = note.is_some();
-    let warning = errors > 0 || has_note;
+    let warning = errors > 0 || has_note || application_only;
     let mut summary = format!("Действия · операций: {}", files + runs + reads);
     if errors > 0 {
         summary.push_str(&format!(" · Ошибки: {}", errors));
@@ -223,6 +227,7 @@ pub struct CandyApp {
     projects: Vec<String>,
     panel: Panel,
     cache: CommonMarkCache,
+    file_diff_cache: Option<(u64, String)>,
     file_link_cache: std::collections::BTreeMap<u64, (std::time::Instant, std::collections::BTreeMap<String, String>)>,
     rx: Option<mpsc::Receiver<Reply>>,
     turn_started: Option<std::time::Instant>,
@@ -310,6 +315,7 @@ impl CandyApp {
             projects,
             panel: if welcome { Panel::Welcome } else { Panel::None },
             cache: CommonMarkCache::default(),
+            file_diff_cache: None,
             file_link_cache: Default::default(),
             rx: None,
             turn_started: None,
@@ -734,7 +740,7 @@ impl CandyApp {
             TaskStatus::Running => "Прервана перезапуском",
             TaskStatus::Paused => "Приостановлена",
             TaskStatus::Blocked => "Нужно исправить причину",
-            TaskStatus::Review => "Требуется проверка",
+            TaskStatus::Review => "Результат для проверки",
             TaskStatus::Cancelled => "Остановлена пользователем",
         };
         ui.horizontal_wrapped(|ui| {
@@ -758,6 +764,7 @@ impl CandyApp {
             ui.add(egui::Label::new("Контекст папки или исходной цели изменился. Старые подтверждения не дают разрешения на действия").wrap());
         }
         if !checkpoint.phase.is_empty()
+            && !dialog.messages.last().is_some_and(|m| m.role == "assistant" && m.content.contains(&checkpoint.phase))
             && matches!(
                 checkpoint.status,
                 TaskStatus::Blocked | TaskStatus::Paused | TaskStatus::Cancelled
@@ -788,7 +795,7 @@ impl CandyApp {
             .collect();
         recent.reverse();
         for evidence in recent {
-            let line = task_action_line(evidence);
+            let line = match &evidence.receipt { Some(receipt)=>format!("{} · {}",task_action_line(evidence),receipt.display_summary()),None=>task_action_line(evidence) };
             ui.add(
                 egui::Label::new(RichText::new(&line).small().color(
                     if evidence.state == "error" {
@@ -838,6 +845,7 @@ impl CandyApp {
                 ui.label("Записи отражают прошлые результаты инструментов. Файлы и разрешения проверяются заново при продолжении.");
                 for evidence in &checkpoint.evidence {
                     ui.add(egui::Label::new(format!("{} · {} · {} · {}",evidence.tool,evidence.action,evidence.target,evidence.state)).wrap());
+                    if let Some(receipt)=&evidence.receipt { ui.add(egui::Label::new(RichText::new(receipt.display_summary()).small()).wrap()); }
                     if !evidence.detail.is_empty() { ui.add(egui::Label::new(&evidence.detail).wrap()); }
                     if let Some(hash)=&evidence.sha256 { ui.add(egui::Label::new(format!("SHA256: {hash}")).wrap()); }
                 }
@@ -1159,6 +1167,25 @@ impl CandyApp {
                 Ok(v)=>{self.file_content=v["content"].as_str().unwrap_or("").into();self.file_loaded=Some((self.state.config.workspace.clone(),self.file_path.clone(),self.file_content.clone()));self.file_editing=false;self.file_markdown=true;self.file_entries.clear();self.file_note="Просмотр сохранённого файла".into();},
                 Err(e)=>{self.file_loaded=None;self.file_content.clear();self.file_entries.clear();self.file_editing=false;self.file_note=e;},
             }
+        }
+    }
+    fn show_file_diff(&mut self, ui: &mut egui::Ui) {
+        let Some((_,_,original))=self.file_loaded.as_ref() else { return; };
+        use std::hash::{Hash, Hasher};
+        let mut hasher=std::collections::hash_map::DefaultHasher::new();
+        (original,&self.file_content).hash(&mut hasher);
+        let key=hasher.finish();
+        if self.file_diff_cache.as_ref().is_none_or(|(cached,_)|*cached!=key) {
+            let text=match crate::file_diff::preview(original,&self.file_content) { Ok(preview)=>preview.text,Err(error)=>error.to_string() };
+            self.file_diff_cache=Some((key,text));
+        }
+        if let Some((_,text))=&self.file_diff_cache {
+            egui::ScrollArea::both().id_salt("saved-edit-diff").max_height(220.0).show(ui,|ui| {
+                for line in text.lines() {
+                    let color=if line.starts_with('+') {Color32::from_rgb(130,210,168)} else if line.starts_with('-') {Color32::from_rgb(238,145,145)} else {ui_theme::MUTED};
+                    ui.add(egui::Label::new(RichText::new(line).monospace().color(color)).extend());
+                }
+            });
         }
     }
     fn save_viewed_file(&mut self){
@@ -2617,6 +2644,9 @@ impl CandyApp {
                         if self.file_editing {ui.add_enabled_ui(self.rx.is_none()&&current,|ui|{ui.add(egui::TextEdit::multiline(&mut self.file_content).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(f32::INFINITY));});}
                         else if self.file_markdown&&self.file_path.to_lowercase().ends_with(".md"){let text=self.file_content.clone();self.markdown_raw(ui,"saved-file-preview",&text);}
                         else {let mut text=self.file_content.as_str();ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(f32::INFINITY));}
+                        if self.file_editing && self.file_dirty() {
+                            egui::CollapsingHeader::new("Изменения перед сохранением").id_salt("file-edit-diff").default_open(true).show(ui,|ui|self.show_file_diff(ui));
+                        }
                         ui.horizontal_wrapped(|ui|{
                             if ui.add_enabled(self.rx.is_none()&&self.file_editing&&current,egui::Button::new("Сохранить файл")).clicked(){self.save_viewed_file();}
                             if ui.button("Показать в Проводнике").clicked(){ match crate::explorer::reveal(&self.state.config.workspace,&self.file_path){Ok(())=>self.file_note="Файл выбран в Проводнике Windows".into(),Err(e)=>self.file_note=e} }
@@ -2950,6 +2980,33 @@ mod checkpoint_ui_tests {
         assert!(app.notice.contains("Дождитесь"));
     }
     #[test]
+    fn edit_diff_tracks_buffer_without_writing_the_saved_file() {
+        let f = Fixture::new();
+        let ctx = egui::Context::default();
+        let mut app = f.app(&ctx);
+        let root = PathBuf::from(&app.state.config.workspace);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("notes.txt"), "old\n").unwrap();
+        app.open_file_reference("notes.txt", false);
+        app.file_editing = true;
+        app.file_content = "new\n".into();
+        let _ = ctx.run(frame(vec![]), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.show_file_diff(ui));
+        });
+        let first = app.file_diff_cache.clone().unwrap();
+        assert!(first.1.contains("-old"));
+        assert!(first.1.contains("+new"));
+        app.file_content = "next edit\n".into();
+        let _ = ctx.run(frame(vec![]), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.show_file_diff(ui));
+        });
+        let second = app.file_diff_cache.as_ref().unwrap();
+        assert_ne!(first.0, second.0);
+        assert!(second.1.contains("+next edit"));
+        assert_eq!(std::fs::read_to_string(root.join("notes.txt")).unwrap(), "old\n");
+        assert!(app.file_dirty());
+    }
+    #[test]
     fn task_status_follows_latest_user_message_in_conversation() {
         let f = Fixture::new();
         let ctx = egui::Context::default();
@@ -3188,6 +3245,7 @@ mod checkpoint_ui_tests {
             target: target.into(),
             state: state.into(),
             detail: "Фактические metadata инструмента".into(),
+            receipt: None,
             sha256: None,
         };
         checkpoint.evidence = vec![
@@ -3251,6 +3309,7 @@ mod checkpoint_ui_tests {
             target: "REPORT.md".into(),
             state: "verified".into(),
             detail: "Подтверждена запись".into(),
+            receipt: None,
             sha256: Some(hash.clone()),
         });
         let id = app.state.active.clone();
@@ -3966,6 +4025,18 @@ mod compact_layout_tests {
         let view = evidence_view(&no_tools).unwrap();
         assert_eq!(view.summary, "Без действий");
         assert!(!view.warning);
+    }
+    #[test]
+    fn application_failure_summary_stays_visible_outside_collapsed_journal() {
+        let text="**Журнал инструментов Atomic Agent**\n\nПодтверждённые изменения файлов: 0. Завершённые запуски: 0. Чтение данных: 5. Ошибки/отказы: 1.\n\n- Ошибка браузера\n\n**Итог приложения**\n\nЗадача не завершена. Сохранение отчёта не подтверждено.\n\n**Сообщение приложения:** Нет новых данных";
+        let view=evidence_view(text).unwrap();
+        assert!(view.warning);
+        assert!(view.evidence.contains("Ошибка браузера"));
+        assert!(!view.evidence.contains("Итог приложения"));
+        assert!(view.model.starts_with("**Итог приложения**"));
+        assert!(view.model.contains("не подтверждено"));
+        assert!(view.note.is_none());
+        assert!(evidence_view(&format!("Цитата: {text}")).is_none());
     }
     #[test]
     fn historical_candy_messages_still_render_without_rewriting_history() {

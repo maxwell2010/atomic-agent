@@ -4,6 +4,7 @@ mod app;
 mod boundary;
 mod file_links;
 mod explorer;
+mod file_diff;
 mod icon;
 mod local_runtime;
 #[cfg(test)]
